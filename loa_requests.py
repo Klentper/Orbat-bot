@@ -104,7 +104,7 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_approve_over_14_days,
             if not has_allowed_role(interaction.user):
                 error = "You don't have permission to decide on LOA requests."
             elif request is None:
-                error = "This request has already been handled."
+                error = "I have no saved record of this request. Please send a new /loarequest."
             elif key in busy:
                 error = "Someone else is handling this request right now."
             elif str(interaction.user.id) == request["user_id"]:
@@ -115,12 +115,24 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_approve_over_14_days,
             busy.add(key)
             return key, request
 
-        async def finish(self, interaction, key, result: str):
+        async def finish(self, interaction, key, approved: bool):
             state["requests"].pop(key, None)
             save_state(state)
-            await interaction.message.edit(
-                content=result, view=None, allowed_mentions=discord.AllowedMentions.none()
-            )
+            word = "Approved" if approved else "Denied"
+            colour = discord.Colour.green() if approved else discord.Colour.red()
+            message = interaction.message
+            if message.embeds:
+                embed = message.embeds[0]
+            else:  # request posted before embeds were added
+                embed = discord.Embed(description=message.content)
+            embed.title = f"LOA request: {word}"
+            embed.colour = colour
+            for index in reversed(range(len(embed.fields))):
+                if embed.fields[index].name == "Note":
+                    embed.remove_field(index)
+            embed.add_field(name=f"{word} by", value=interaction.user.mention, inline=False)
+            # Edits through the button press itself, and removes both buttons.
+            await interaction.edit_original_response(content=None, embed=embed, view=None)
 
         @discord.ui.button(label="Approve", style=discord.ButtonStyle.success,
                            custom_id="loa_request:approve")
@@ -191,11 +203,7 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_approve_over_14_days,
                     "end_date": request["end_date"],
                     "granted": False,
                 })
-                await self.finish(
-                    interaction, key,
-                    f"**Approved** by {interaction.user.mention}: <@{request['user_id']}> "
-                    f"`{request['start_date']}` to `{request['end_date']}`.",
-                )
+                await self.finish(interaction, key, approved=True)
                 problems = await sync_roles()
                 if problems:
                     await tell(
@@ -213,11 +221,7 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_approve_over_14_days,
                 return
             try:
                 await interaction.response.defer()
-                await self.finish(
-                    interaction, key,
-                    f"**Denied** by {interaction.user.mention}: <@{request['user_id']}> "
-                    f"`{request['start_date']}` to `{request['end_date']}`.",
-                )
+                await self.finish(interaction, key, approved=False)
             finally:
                 busy.discard(key)
 
@@ -255,6 +259,9 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_approve_over_14_days,
         if end < start or end < today():
             await reply("The end date can't be before the start date or in the past.")
             return
+        if (end - start).days + 1 < 3:
+            await reply("An LOA must be at least 3 days.")
+            return
         user = interaction.user
         if any(r["user_id"] == str(user.id) for r in state["requests"].values()):
             await reply("You already have a request waiting for a decision.")
@@ -276,30 +283,37 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_approve_over_14_days,
         request["cooldown_shown"] = cd_active
 
         days = (end - start).days + 1
-        lines = [
-            f"**LOA request** from {user.mention}",
-            f"`{request['start_date']}` to `{request['end_date']}` (`{days}` day(s))",
-            f"Reason: {discord.utils.escape_markdown(request['reason'])}",
-        ]
-        lines.append(f"Tab: {request['tab'] or 'All'}")
+        embed = discord.Embed(title="LOA request: Pending", colour=discord.Colour.gold())
+        embed.add_field(name="Member", value=user.mention, inline=False)
+        embed.add_field(name="Start", value=request["start_date"])
+        embed.add_field(name="End", value=request["end_date"])
+        embed.add_field(name="Length", value=f"{days} days")
+        embed.add_field(name="Tab", value=request["tab"] or "All")
+        embed.add_field(
+            name="Reason",
+            value=discord.utils.escape_markdown(request["reason"]),
+            inline=False,
+        )
+        notes = []
         # None as the approver asks: could someone other than Head of Mod approve?
         if not can_change_tab(None, request["tab"], user):
-            lines.append("⚠️ Only Head of Mod can approve this one.")
+            notes.append("⚠️ Only Head of Mod can approve this one.")
         if cd_active:
-            lines.append("⚠️ **LOA cooldown is active.** Approving breaks it.")
+            notes.append("⚠️ **LOA cooldown is active.** Approving breaks it.")
         if days > 14:
-            lines.append("⚠️ Over 14 days: needs senior approval.")
+            notes.append("⚠️ Over 14 days: needs senior approval.")
         elif days > 7:
-            lines.append("⚠️ Over 7 days: counts as an extension.")
+            notes.append("⚠️ Over 7 days: counts as an extension.")
+        if notes:
+            embed.add_field(name="Note", value="\n".join(notes), inline=False)
 
         try:
             channel = bot.get_channel(channel_id) or await bot.fetch_channel(channel_id)
             message = await channel.send(
-                "\n".join(lines), view=RequestView(),
-                allowed_mentions=discord.AllowedMentions.none(),
+                embed=embed, view=RequestView(),
             )
         except discord.HTTPException:
-            await reply("I couldn't post in the request channel. Check my permissions there.")
+            await reply("I couldn't post in the request channel. I need View Channel, Send Messages and Embed Links there.")
             return
         state["requests"][str(message.id)] = request
         save_state(state)

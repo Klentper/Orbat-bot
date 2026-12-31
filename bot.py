@@ -119,7 +119,7 @@ class LoaConfirmView(discord.ui.View):
             await interaction.followup.send(
                 f"LOA{ext_label}{cd_label} logged for **{self.target_display_name}** "
                 f"from `{self.payload['start_date']}` to `{self.payload['end_date']}` "
-                f"(`{self.duration_days}` day(s)) — *{self.payload['reason']}*."
+                f"(`{self.duration_days}` days) — *{self.payload['reason']}*."
             )
         else:
             await interaction.followup.send(
@@ -247,6 +247,12 @@ async def loa(
         return
 
     duration_days = (parsed_end - parsed_start).days + 1
+    if duration_days < 3:
+        await interaction.response.send_message(
+            "An LOA must be at least **3 days**.", ephemeral=True
+        )
+        return
+
     is_extension = duration_days > 7
 
     if duration_days > 14 and not can_approve_over_14_days(interaction.user):
@@ -339,7 +345,7 @@ async def loa(
     if status == 200 and isinstance(data, dict) and data.get("ok"):
         await interaction.followup.send(
             f"LOA logged for **{target.display_name}** from `{payload['start_date']}` to `{payload['end_date']}` "
-            f"(`{duration_days}` day(s)) — *{payload['reason']}*."
+            f"(`{duration_days}` days) — *{payload['reason']}*."
         )
     else:
         await interaction.followup.send(
