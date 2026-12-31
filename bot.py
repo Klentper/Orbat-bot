@@ -44,7 +44,13 @@ def has_allowed_role(member: discord.Member | discord.User) -> bool:
     return any(role.id in ALLOWED_LOA_ROLES for role in member.roles)
 
 
+def today_date():
+    return datetime.now(TIMEZONE).date()
+
+
 def parse_date(date_str: str):
+    if date_str.strip().lower() == "today":
+        return today_date()
     try:
         return datetime.strptime(date_str.strip(), DATE_FORMAT).date()
     except ValueError:
@@ -137,6 +143,44 @@ class LoaConfirmView(discord.ui.View):
             child.disabled = True
         await interaction.response.edit_message(content="LOA cancelled.", view=self)
         self.stop()
+async def start_date_choices(interaction: discord.Interaction, current: str):
+    # "Today" is offered as a suggestion; a typed date is still accepted.
+    choices = []
+    typed = current.strip()[:100]
+    if typed and typed.lower() != "today":
+        choices.append(app_commands.Choice(name=typed, value=typed))
+    label = f"Today ({today_date().strftime(DATE_FORMAT)})"
+    choices.append(app_commands.Choice(name=label, value="today"))
+    return choices
+
+
+STAFF_ROLE_ID = int(os.environ.get("STAFF_ROLE_ID") or 1527987126942306375)
+MOD_TEAM_ROLE_ID = int(os.environ.get("MOD_TEAM_ROLE_ID") or 1555118079678353488)
+
+
+def can_change_tab(
+    user: discord.abc.User, tab: str | None, target: discord.abc.User | None = None
+) -> bool:
+    """Who may change a tab. tab=None means "All"; target is the person on LOA."""
+    if tab in ("Servicers", "Promoters"):
+        return True
+    if isinstance(user, discord.Member) and any(
+        role.id == ROLE_IDS["head_of_mod"] for role in user.roles
+    ):
+        return True
+    if not isinstance(target, discord.Member):
+        return False  # unknown person: stay strict
+    target_roles = {role.id for role in target.roles}
+    if MOD_TEAM_ROLE_ID not in target_roles:
+        return tab is None  # not a moderator, so "All" has no mod entry to change
+    return STAFF_ROLE_ID in target_roles  # moderator who is also staff
+
+
+MOD_TAB_DENIED = (
+    "Only **Head of Mod** can change the Moderators tab for this person."
+)
+
+
 OVER_14_DAY_ROLES = {"server manager", "ownership", "server owner"}
 
 
@@ -154,28 +198,35 @@ def can_approve_over_14_days(user: discord.abc.User) -> bool:
     start_date="Start date in DD/MM/YYYY format",
     end_date="End date in DD/MM/YYYY format",
     reason="Reason for the LOA",
-    tab="Optional specific sheet tab (e.g. Servicers, Promoters, Moderators)",
+    tab="Sheet tab to change (All includes Moderators)",
 )
 @app_commands.choices(
     tab=[
         app_commands.Choice(name="Servicers", value="Servicers"),
         app_commands.Choice(name="Promoters", value="Promoters"),
         app_commands.Choice(name="Moderators", value="Moderators"),
+        app_commands.Choice(name="All", value="All"),
     ]
 )
+@app_commands.autocomplete(start_date=start_date_choices)
 async def loa(
     interaction: discord.Interaction,
     start_date: str,
     end_date: str,
     reason: str,
+    tab: app_commands.Choice[str],
     member: discord.Member | None = None,
-    tab: app_commands.Choice[str] | None = None,
 ):
     if not has_allowed_role(interaction.user):
         await interaction.response.send_message(
             "You don't have permission to log an LOA.",
             ephemeral=True,
         )
+        return
+
+    tab_value = None if tab.value == "All" else tab.value
+    if not can_change_tab(interaction.user, tab_value, member or interaction.user):
+        await interaction.response.send_message(MOD_TAB_DENIED, ephemeral=True)
         return
 
     parsed_start = parse_date(start_date)
@@ -217,7 +268,7 @@ async def loa(
             "display_name": target.display_name,
             "start_date": parsed_start.strftime(DATE_FORMAT),
             "end_date": parsed_end.strftime(DATE_FORMAT),
-            "tab": tab.value if tab else None,
+            "tab": tab_value,
         }
     )
 
@@ -255,7 +306,7 @@ async def loa(
         "is_extension": is_extension,
         "cd_broken": cd_active,
         "reason": reason.strip(),
-        "tab": tab.value if tab else None,
+        "tab": tab_value,
     }
 
     reasons_needing_confirm = []
@@ -370,6 +421,29 @@ async def revert_cmd(interaction: discord.Interaction, case_number: int):
 
     await interaction.response.defer(thinking=True)
 
+    log_status, log_data = await post_to_sheet(
+        {"type": "logs", "limit": 25, "target": None, "action": None}
+    )
+    if not (log_status == 200 and isinstance(log_data, dict) and log_data.get("ok")):
+        await interaction.followup.send(
+            "Could not check which tab that case belongs to, so nothing was reverted."
+        )
+        return
+    case_tab = next(
+        (
+            item.get("tab")
+            for item in log_data.get("logs", [])
+            if str(item.get("caseNumber")) == str(case_number)
+        ),
+        None,
+    )
+    if not can_change_tab(interaction.user, case_tab):
+        await interaction.followup.send(
+            "Only **Head of Mod** can revert Moderators cases, "
+            "or cases whose tab can't be confirmed."
+        )
+        return
+
     payload = {
         "type": "revert",
         "case_number": case_number,
@@ -400,6 +474,9 @@ loa_requests.setup(
     parse_date=parse_date,
     timezone=TIMEZONE,
     date_format=DATE_FORMAT,
+    start_date_choices=start_date_choices,
+    can_change_tab=can_change_tab,
+    mod_tab_denied=MOD_TAB_DENIED,
 )
 
 bot.run(DISCORD_TOKEN)
