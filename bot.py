@@ -164,8 +164,12 @@ def can_change_tab(
     """Who may change a tab. tab=None means "All"; target is the person on LOA."""
     if tab in ("Servicers", "Promoters"):
         return True
-    if isinstance(user, discord.Member) and any(
-        role.id == ROLE_IDS["head_of_mod"] for role in user.roles
+    if isinstance(user, discord.Member) and (
+        user.guild.owner_id == user.id
+        or any(
+            role.id in (ROLE_IDS["head_of_mod"], ROLE_IDS["ownership"])
+            for role in user.roles
+        )
     ):
         return True
     if not isinstance(target, discord.Member):
@@ -177,7 +181,8 @@ def can_change_tab(
 
 
 MOD_TAB_DENIED = (
-    "Only **Head of Mod** can change the Moderators tab for this person."
+    "Only **Head of Mod**, **Ownership** or the server owner can change "
+    "the Moderators tab for this person."
 )
 
 
@@ -445,8 +450,8 @@ async def revert_cmd(interaction: discord.Interaction, case_number: int):
     )
     if not can_change_tab(interaction.user, case_tab):
         await interaction.followup.send(
-            "Only **Head of Mod** can revert Moderators cases, "
-            "or cases whose tab can't be confirmed."
+            "Only **Head of Mod**, **Ownership** or the server owner can revert "
+            "Moderators cases, or cases whose tab can't be confirmed."
         )
         return
 
