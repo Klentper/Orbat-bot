@@ -134,7 +134,11 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_approve_over_14_days,
                 async def tell(text):
                     await interaction.followup.send(text, ephemeral=True)
 
-                if not can_change_tab(interaction.user, request["tab"]):
+                try:
+                    target = await interaction.guild.fetch_member(int(request["user_id"]))
+                except discord.HTTPException:
+                    target = None
+                if not can_change_tab(interaction.user, request["tab"], target):
                     await tell(mod_tab_denied)
                     return
                 start = parse_date(request["start_date"])
@@ -278,8 +282,9 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_approve_over_14_days,
             f"Reason: {discord.utils.escape_markdown(request['reason'])}",
         ]
         lines.append(f"Tab: {request['tab'] or 'All'}")
-        if request["tab"] not in ("Servicers", "Promoters"):
-            lines.append("⚠️ Includes Moderators: only Head of Mod can approve.")
+        # None as the approver asks: could someone other than Head of Mod approve?
+        if not can_change_tab(None, request["tab"], user):
+            lines.append("⚠️ Only Head of Mod can approve this one.")
         if cd_active:
             lines.append("⚠️ **LOA cooldown is active.** Approving breaks it.")
         if days > 14:

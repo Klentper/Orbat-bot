@@ -154,16 +154,31 @@ async def start_date_choices(interaction: discord.Interaction, current: str):
     return choices
 
 
-def can_change_tab(user: discord.abc.User, tab: str | None) -> bool:
-    """Moderators, "All" and unknown tabs may only be changed by Head of Mod."""
+STAFF_ROLE_ID = int(os.environ.get("STAFF_ROLE_ID") or 1527987126942306375)
+MOD_TEAM_ROLE_ID = int(os.environ.get("MOD_TEAM_ROLE_ID") or 1555118079678353488)
+
+
+def can_change_tab(
+    user: discord.abc.User, tab: str | None, target: discord.abc.User | None = None
+) -> bool:
+    """Who may change a tab. tab=None means "All"; target is the person on LOA."""
     if tab in ("Servicers", "Promoters"):
         return True
-    if not isinstance(user, discord.Member):
-        return False
-    return any(role.id == ROLE_IDS["head_of_mod"] for role in user.roles)
+    if isinstance(user, discord.Member) and any(
+        role.id == ROLE_IDS["head_of_mod"] for role in user.roles
+    ):
+        return True
+    if not isinstance(target, discord.Member):
+        return False  # unknown person: stay strict
+    target_roles = {role.id for role in target.roles}
+    if MOD_TEAM_ROLE_ID not in target_roles:
+        return tab is None  # not a moderator, so "All" has no mod entry to change
+    return STAFF_ROLE_ID in target_roles  # moderator who is also staff
 
 
-MOD_TAB_DENIED = "Only **Head of Mod** can change the Moderators tab (including **All**)."
+MOD_TAB_DENIED = (
+    "Only **Head of Mod** can change the Moderators tab for this person."
+)
 
 
 OVER_14_DAY_ROLES = {"server manager", "ownership", "server owner"}
@@ -210,7 +225,7 @@ async def loa(
         return
 
     tab_value = None if tab.value == "All" else tab.value
-    if not can_change_tab(interaction.user, tab_value):
+    if not can_change_tab(interaction.user, tab_value, member or interaction.user):
         await interaction.response.send_message(MOD_TAB_DENIED, ephemeral=True)
         return
 
