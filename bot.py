@@ -1,0 +1,376 @@
+from datetime import datetime
+import os
+from zoneinfo import ZoneInfo
+from dotenv import load_dotenv
+import discord
+from discord import app_commands
+from discord.ext import commands
+import requests
+
+load_dotenv()
+
+TIMEZONE = ZoneInfo("Europe/Tallinn")
+DATE_FORMAT = "%d/%m/%Y"
+
+DISCORD_TOKEN = os.environ["DISCORD_TOKEN"]
+WEB_APP_URL = os.environ["WEB_APP_URL"]
+WEBHOOK_SECRET = os.environ["WEBHOOK_SECRET"]
+
+ROLE_IDS = {
+    "ownership": int(os.environ["OWNERSHIP_ROLE_ID"]),
+    "server_manager": int(os.environ["SERVER_MANAGER_ROLE_ID"]),
+    "management": int(os.environ["MANAGEMENT_ROLE_ID"]),
+    "head_of_mod": int(os.environ["HEAD_OF_MOD_ROLE_ID"]),
+}
+
+ALLOWED_LOA_ROLES = {
+    ROLE_IDS["ownership"],
+    ROLE_IDS["server_manager"],
+    ROLE_IDS["management"],
+    ROLE_IDS["head_of_mod"],
+}
+
+intents = discord.Intents.default()
+bot = commands.Bot(command_prefix="!", intents=intents)
+
+
+def has_allowed_role(member: discord.Member | discord.User) -> bool:
+    if not isinstance(member, discord.Member):
+        return False
+    if member.guild and member.guild.owner_id == member.id:
+        return True
+    return any(role.id in ALLOWED_LOA_ROLES for role in member.roles)
+
+
+def parse_date(date_str: str):
+    try:
+        return datetime.strptime(date_str.strip(), DATE_FORMAT).date()
+    except ValueError:
+        return None
+
+
+def post_to_sheet(payload: dict) -> tuple[int, dict | str]:
+    body = {"secret": WEBHOOK_SECRET, **payload}
+    res = requests.post(WEB_APP_URL, json=body, timeout=15)
+    try:
+        return res.status_code, res.json()
+    except ValueError:
+        return res.status_code, res.text
+
+
+@bot.event
+async def on_ready():
+    await bot.tree.sync()
+    print(f"Logged in as {bot.user} (ID: {bot.user.id})")
+
+
+class LoaConfirmView(discord.ui.View):
+    def __init__(
+        self,
+        issuer_id: int,
+        payload: dict,
+        target_display_name: str,
+        duration_days: int,
+    ):
+        super().__init__(timeout=120)
+        self.issuer_id = issuer_id
+        self.payload = payload
+        self.target_display_name = target_display_name
+        self.duration_days = duration_days
+
+    @discord.ui.button(label="Confirm", style=discord.ButtonStyle.success)
+    async def confirm_btn(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ):
+        if interaction.user.id != self.issuer_id:
+            await interaction.response.send_message(
+                "Only the staff member who ran `/loa` can confirm this.",
+                ephemeral=True,
+            )
+            return
+
+        for child in self.children:
+            child.disabled = True
+        await interaction.response.edit_message(
+            content="Confirmed. Applying LOA...", view=self
+        )
+
+        status, data = post_to_sheet(self.payload)
+        if status == 200 and isinstance(data, dict) and data.get("ok"):
+            ext_label = " *(Extension)*" if self.payload.get("is_extension") else ""
+            cd_label = " *(Cooldown Broken)*" if self.payload.get("cd_broken") else ""
+            await interaction.followup.send(
+                f"LOA{ext_label}{cd_label} logged for **{self.target_display_name}** "
+                f"from `{self.payload['start_date']}` to `{self.payload['end_date']}` "
+                f"(`{self.duration_days}` day(s)) — *{self.payload['reason']}*."
+            )
+        else:
+            await interaction.followup.send(
+                f"Sheet update failed (status `{status}`): `{data}`",
+                ephemeral=True,
+            )
+        self.stop()
+
+    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
+    async def cancel_btn(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ):
+        if interaction.user.id != self.issuer_id:
+            await interaction.response.send_message(
+                "Only the staff member who ran `/loa` can cancel this.",
+                ephemeral=True,
+            )
+            return
+
+        for child in self.children:
+            child.disabled = True
+        await interaction.response.edit_message(content="LOA cancelled.", view=self)
+        self.stop()
+OVER_14_DAY_ROLES = {"server manager", "ownership", "server owner"}
+
+
+def can_approve_over_14_days(user: discord.abc.User) -> bool:
+    if not isinstance(user, discord.Member):
+        return False
+    if user.guild_permissions.administrator:
+        return True
+    return any(role.name.strip().lower() in OVER_14_DAY_ROLES for role in user.roles)
+
+
+@bot.tree.command(name="loa", description="Log a Leave of Absence on the staff roster")
+@app_commands.describe(
+    member="Staff member taking LOA (defaults to you)",
+    start_date="Start date in DD/MM/YYYY format",
+    end_date="End date in DD/MM/YYYY format",
+    reason="Reason for the LOA",
+    tab="Optional specific sheet tab (e.g. Servicers, Promoters, Moderators)",
+)
+@app_commands.choices(
+    tab=[
+        app_commands.Choice(name="Servicers", value="Servicers"),
+        app_commands.Choice(name="Promoters", value="Promoters"),
+        app_commands.Choice(name="Moderators", value="Moderators"),
+    ]
+)
+async def loa(
+    interaction: discord.Interaction,
+    start_date: str,
+    end_date: str,
+    reason: str,
+    member: discord.Member | None = None,
+    tab: app_commands.Choice[str] | None = None,
+):
+    if not has_allowed_role(interaction.user):
+        await interaction.response.send_message(
+            "You don't have permission to log an LOA.",
+            ephemeral=True,
+        )
+        return
+
+    parsed_start = parse_date(start_date)
+    parsed_end = parse_date(end_date)
+
+    if not parsed_start or not parsed_end:
+        await interaction.response.send_message(
+            "Invalid date format. Use `DD/MM/YYYY` (for example, `05/01/2027`).",
+            ephemeral=True,
+        )
+        return
+
+    if parsed_end < parsed_start:
+        await interaction.response.send_message(
+            "End date cannot be earlier than start date.",
+            ephemeral=True,
+        )
+        return
+
+    duration_days = (parsed_end - parsed_start).days + 1
+    is_extension = duration_days > 7
+
+    if duration_days > 14 and not can_approve_over_14_days(interaction.user):
+        await interaction.response.send_message(
+            f"LOAs over **14 days** (`{duration_days}` days) require **Server Manager**, "
+            "**Ownership**, or **Server Owner** approval.",
+            ephemeral=True,
+        )
+        return
+
+    target = member or interaction.user
+    await interaction.response.defer(thinking=True)
+
+    check_status, check_data = post_to_sheet(
+        {
+            "type": "loa_check",
+            "user_id": str(target.id),
+            "username": target.name,
+            "display_name": target.display_name,
+            "start_date": parsed_start.strftime(DATE_FORMAT),
+            "end_date": parsed_end.strftime(DATE_FORMAT),
+            "tab": tab.value if tab else None,
+        }
+    )
+
+    cd_active = False
+    cd_info = ""
+    if check_status == 200 and isinstance(check_data, dict) and check_data.get("ok"):
+        cd_active = bool(
+            check_data.get("cdActive")
+            or check_data.get("cd_active")
+            or check_data.get("isRed")
+        )
+        cd_end = check_data.get("cdEndDate") or check_data.get("cd_end_date")
+        if cd_end:
+            cd_info = f" (CD end date: `{cd_end}`)"
+
+    payload = {
+        "type": "loa",
+        "user_id": str(target.id),
+        "username": target.name,
+        "display_name": target.display_name,
+        "logged_by_id": str(interaction.user.id),
+        "logged_by_name": interaction.user.display_name,
+        "issuer": str(interaction.user),
+        "start_date": parsed_start.strftime(DATE_FORMAT),
+        "end_date": parsed_end.strftime(DATE_FORMAT),
+        "duration_days": duration_days,
+        "is_extension": is_extension,
+        "cd_broken": cd_active,
+        "reason": reason.strip(),
+        "tab": tab.value if tab else None,
+    }
+
+    reasons_needing_confirm = []
+    if cd_active:
+        reasons_needing_confirm.append(
+            f"**LOA cooldown is active** (red end date){cd_info}"
+        )
+    if is_extension:
+        reasons_needing_confirm.append(
+            f"**Duration is over 7 days** (`{duration_days}` days — counts as an extension)"
+        )
+
+    if reasons_needing_confirm:
+        view = LoaConfirmView(
+            issuer_id=interaction.user.id,
+            payload=payload,
+            target_display_name=target.display_name,
+            duration_days=duration_days,
+        )
+        await interaction.followup.send(
+            "Confirmation required before logging this LOA:\n- "
+            + "\n- ".join(reasons_needing_confirm),
+            view=view,
+            ephemeral=True,
+        )
+        return
+
+    status, data = post_to_sheet(payload)
+
+    if status == 200 and isinstance(data, dict) and data.get("ok"):
+        await interaction.followup.send(
+            f"LOA logged for **{target.display_name}** from `{payload['start_date']}` to `{payload['end_date']}` "
+            f"(`{duration_days}` day(s)) — *{payload['reason']}*."
+        )
+    else:
+        await interaction.followup.send(
+            f"Sheet update failed (status `{status}`): `{data}`",
+            ephemeral=True,
+        )
+
+
+@bot.tree.command(
+    name="logs", description="View recent audit log entries from ActionLogs"
+)
+@app_commands.describe(
+    limit="How many entries to show (default 10, max 25)",
+    target="Filter by target username or ID",
+    action="Filter by action type (e.g. LOA, REVERT)",
+)
+async def logs_cmd(
+    interaction: discord.Interaction,
+    limit: int = 10,
+    target: str | None = None,
+    action: str | None = None,
+):
+    if not has_allowed_role(interaction.user):
+        await interaction.response.send_message(
+            "You do not have permission to use this command.",
+            ephemeral=True,
+        )
+        return
+
+    await interaction.response.defer(ephemeral=True)
+    safe_limit = max(1, min(25, limit))
+
+    payload = {
+        "type": "logs",
+        "limit": safe_limit,
+        "target": target,
+        "action": action,
+    }
+
+    status, data = post_to_sheet(payload)
+
+    if status != 200 or not isinstance(data, dict) or not data.get("ok"):
+        err = data.get("error", data) if isinstance(data, dict) else data
+        await interaction.followup.send(
+            f"Failed to fetch logs: `{err}`", ephemeral=True
+        )
+        return
+
+    entries = data.get("logs", [])
+    if not entries:
+        await interaction.followup.send(
+            "No matching audit log entries found.", ephemeral=True
+        )
+        return
+
+    lines = []
+    for item in entries:
+        rev_tag = " `[REVERTED]`" if item.get("reverted") else ""
+        lines.append(
+            f"**Case #{item.get('caseNumber', '?')}**{rev_tag} — `{item.get('action', 'UNKNOWN')}` on **{item.get('target', 'Unknown')}** "
+            f"({item.get('tab') or 'N/A'}) by *{item.get('issuer') or 'Unknown'}* — *{item.get('reason') or 'N/A'}*"
+        )
+
+    await interaction.followup.send("\n".join(lines)[:4000], ephemeral=True)
+
+
+@bot.tree.command(
+    name="revert",
+    description="Revert an action log case if no newer conflicting changes exist",
+)
+@app_commands.describe(case_number="The Case # from /logs or ActionLogs")
+async def revert_cmd(interaction: discord.Interaction, case_number: int):
+    if not has_allowed_role(interaction.user):
+        await interaction.response.send_message(
+            "You do not have permission to use this command.",
+            ephemeral=True,
+        )
+        return
+
+    await interaction.response.defer(thinking=True)
+
+    payload = {
+        "type": "revert",
+        "case_number": case_number,
+        "issuer": str(interaction.user),
+    }
+
+    status, data = post_to_sheet(payload)
+
+    if status != 200 or not isinstance(data, dict) or not data.get("ok"):
+        err = data.get("error", "unknown") if isinstance(data, dict) else data
+        msg = data.get("message", "") if isinstance(data, dict) else ""
+        await interaction.followup.send(
+            f"Could not revert **Case #{case_number}**: `{err}` {msg}".strip()
+        )
+        return
+
+    await interaction.followup.send(
+        f"Reverted **Case #{data.get('revertedCase', case_number)}** "
+        f"(logged as **Case #{data.get('newCase', 'N/A')}**)."
+    )
+
+
+bot.run(DISCORD_TOKEN)
