@@ -7,6 +7,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 import requests
+import loa_requests
 
 load_dotenv()
 
@@ -390,5 +391,15 @@ async def revert_cmd(interaction: discord.Interaction, case_number: int):
         f"(logged as **Case #{data.get('newCase', 'N/A')}**)."
     )
 
+
+loa_requests.setup(
+    bot,
+    post_to_sheet=post_to_sheet,
+    has_allowed_role=has_allowed_role,
+    can_approve_over_14_days=can_approve_over_14_days,
+    parse_date=parse_date,
+    timezone=TIMEZONE,
+    date_format=DATE_FORMAT,
+)
 
 bot.run(DISCORD_TOKEN)

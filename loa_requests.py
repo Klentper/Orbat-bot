@@ -1,0 +1,336 @@
+"""LOA requests with Approve/Deny buttons and a temporary LOA role."""
+
+import asyncio
+import json
+import os
+from datetime import date, datetime
+from pathlib import Path
+
+import discord
+from discord import app_commands
+from discord.ext import tasks
+
+STATE_FILE = Path(__file__).with_name("loa_state.json")
+
+
+def load_state() -> dict:
+    try:
+        return json.loads(STATE_FILE.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {"requests": {}, "roles": []}
+
+
+def save_state(state: dict) -> None:
+    # Write to a temporary file first so a crash cannot leave a half-written file.
+    tmp = STATE_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state, indent=2), encoding="utf-8")
+    os.replace(tmp, STATE_FILE)
+
+
+def setup(bot, *, post_to_sheet, has_allowed_role, can_approve_over_14_days,
+          parse_date, timezone, date_format):
+    role_id = int(os.environ.get("LOA_ROLE_ID") or 0)
+    channel_id = int(os.environ.get("LOA_REQUEST_CHANNEL_ID") or 0)
+    state = load_state()
+    busy: set[str] = set()  # requests currently being approved or denied
+    role_lock = asyncio.Lock()
+
+    def today() -> date:
+        return datetime.now(timezone).date()
+
+    async def check_cooldown(request: dict):
+        status, data = await post_to_sheet({
+            "type": "loa_check",
+            "user_id": request["user_id"],
+            "username": request["username"],
+            "display_name": request["display_name"],
+            "start_date": request["start_date"],
+            "end_date": request["end_date"],
+            "tab": request["tab"],
+        })
+        if status == 200 and isinstance(data, dict) and data.get("ok"):
+            return bool(data.get("cdActive") or data.get("cd_active") or data.get("isRed")), None
+        return False, f"status `{status}`: `{str(data)[:300]}`"
+
+    async def sync_roles() -> list[str]:
+        """Give the role when an LOA starts and take it back once it has ended."""
+        problems = []
+        async with role_lock:
+            now = today()
+            for entry in list(state["roles"]):
+                start = parse_date(entry["start_date"])
+                end = parse_date(entry["end_date"])
+                expired = now > end
+                if not expired and (now < start or entry["granted"]):
+                    continue
+                try:
+                    guild = bot.get_guild(entry["guild_id"])
+                    role = guild.get_role(entry["role_id"]) if guild else None
+                    if role is None:
+                        raise LookupError("LOA role not found")
+                    member = await guild.fetch_member(entry["user_id"])
+                    if not expired:
+                        await member.add_roles(role, reason="LOA started")
+                        entry["granted"] = True
+                    else:
+                        still_away = any(
+                            other is not entry
+                            and other["user_id"] == entry["user_id"]
+                            and other["guild_id"] == entry["guild_id"]
+                            and parse_date(other["start_date"]) <= now <= parse_date(other["end_date"])
+                            for other in state["roles"]
+                        )
+                        if entry["granted"] and not still_away:
+                            await member.remove_roles(role, reason="LOA ended")
+                        state["roles"].remove(entry)
+                except discord.NotFound:
+                    state["roles"].remove(entry)  # member left the server
+                except (discord.HTTPException, LookupError) as exc:
+                    problems.append(f"<@{entry['user_id']}>: {type(exc).__name__}")
+                    print(f"LOA role update failed for {entry['user_id']}: {exc}")
+                    continue
+                save_state(state)
+        return problems
+
+    class RequestView(discord.ui.View):
+        def __init__(self):
+            super().__init__(timeout=None)  # buttons keep working after restarts
+
+        async def start_decision(self, interaction: discord.Interaction):
+            key = str(interaction.message.id)
+            request = state["requests"].get(key)
+            error = None
+            if not has_allowed_role(interaction.user):
+                error = "You don't have permission to decide on LOA requests."
+            elif request is None:
+                error = "This request has already been handled."
+            elif key in busy:
+                error = "Someone else is handling this request right now."
+            elif str(interaction.user.id) == request["user_id"]:
+                error = "You can't decide on your own request."
+            if error:
+                await interaction.response.send_message(error, ephemeral=True)
+                return None, None
+            busy.add(key)
+            return key, request
+
+        async def finish(self, interaction, key, result: str):
+            state["requests"].pop(key, None)
+            save_state(state)
+            await interaction.message.edit(
+                content=result, view=None, allowed_mentions=discord.AllowedMentions.none()
+            )
+
+        @discord.ui.button(label="Approve", style=discord.ButtonStyle.success,
+                           custom_id="loa_request:approve")
+        async def approve(self, interaction: discord.Interaction, button: discord.ui.Button):
+            key, request = await self.start_decision(interaction)
+            if key is None:
+                return
+            try:
+                await interaction.response.defer()
+
+                async def tell(text):
+                    await interaction.followup.send(text, ephemeral=True)
+
+                start = parse_date(request["start_date"])
+                end = parse_date(request["end_date"])
+                days = (end - start).days + 1
+                if days > 14 and not can_approve_over_14_days(interaction.user):
+                    await tell("LOAs over 14 days need Server Manager, Ownership or Server Owner approval.")
+                    return
+                if end < today():
+                    await tell("These dates have already passed. Deny it and ask for a new request.")
+                    return
+                cd_active, error = await check_cooldown(request)
+                if error:
+                    await tell(f"Could not check the LOA cooldown, so nothing was logged ({error}).")
+                    return
+                if cd_active and not request["cooldown_shown"]:
+                    request["cooldown_shown"] = True
+                    save_state(state)
+                    await tell("A cooldown is now active for this person. Press **Approve** again to break it.")
+                    return
+
+                status, data = await post_to_sheet({
+                    "type": "loa",
+                    "user_id": request["user_id"],
+                    "username": request["username"],
+                    "display_name": request["display_name"],
+                    "logged_by_id": str(interaction.user.id),
+                    "logged_by_name": interaction.user.display_name,
+                    "issuer": str(interaction.user),
+                    "start_date": request["start_date"],
+                    "end_date": request["end_date"],
+                    "duration_days": days,
+                    "is_extension": days > 7,
+                    "cd_broken": cd_active,
+                    "reason": request["reason"],
+                    "tab": request["tab"],
+                })
+                if not (status == 200 and isinstance(data, dict) and data.get("ok")):
+                    await tell(
+                        f"Sheet update failed (status `{status}`): `{str(data)[:300]}`\n"
+                        "Check `/logs` before pressing Approve again."
+                    )
+                    return
+
+                state["roles"].append({
+                    "guild_id": interaction.guild_id,
+                    "user_id": int(request["user_id"]),
+                    "role_id": role_id,
+                    "start_date": request["start_date"],
+                    "end_date": request["end_date"],
+                    "granted": False,
+                })
+                await self.finish(
+                    interaction, key,
+                    f"**Approved** by {interaction.user.mention}: <@{request['user_id']}> "
+                    f"`{request['start_date']}` to `{request['end_date']}`.",
+                )
+                problems = await sync_roles()
+                if problems:
+                    await tell(
+                        "Logged, but a role could not be updated: " + ", ".join(problems)
+                        + ". Check that the bot has Manage Roles and is above the LOA role."
+                    )
+            finally:
+                busy.discard(key)
+
+        @discord.ui.button(label="Deny", style=discord.ButtonStyle.danger,
+                           custom_id="loa_request:deny")
+        async def deny(self, interaction: discord.Interaction, button: discord.ui.Button):
+            key, request = await self.start_decision(interaction)
+            if key is None:
+                return
+            try:
+                await interaction.response.defer()
+                await self.finish(
+                    interaction, key,
+                    f"**Denied** by {interaction.user.mention}: <@{request['user_id']}> "
+                    f"`{request['start_date']}` to `{request['end_date']}`.",
+                )
+            finally:
+                busy.discard(key)
+
+    @bot.tree.command(name="loarequest", description="Request a Leave of Absence")
+    @app_commands.guild_only()
+    @app_commands.describe(
+        start_date="Start date in DD/MM/YYYY format",
+        end_date="End date in DD/MM/YYYY format",
+        reason="Reason for the LOA",
+        tab="Optional specific sheet tab",
+    )
+    @app_commands.choices(tab=[
+        app_commands.Choice(name=n, value=n) for n in ("Servicers", "Promoters", "Moderators")
+    ])
+    async def loarequest(
+        interaction: discord.Interaction,
+        start_date: str,
+        end_date: str,
+        reason: app_commands.Range[str, 1, 300],
+        tab: app_commands.Choice[str] | None = None,
+    ):
+        async def reply(text):
+            await interaction.followup.send(text, ephemeral=True)
+
+        await interaction.response.defer(ephemeral=True)
+        if not role_id or not channel_id:
+            await reply("LOA requests aren't set up yet (missing role or channel ID).")
+            return
+        start, end = parse_date(start_date), parse_date(end_date)
+        if not start or not end:
+            await reply("Invalid date format. Use `DD/MM/YYYY`.")
+            return
+        if end < start or end < today():
+            await reply("The end date can't be before the start date or in the past.")
+            return
+        user = interaction.user
+        if any(r["user_id"] == str(user.id) for r in state["requests"].values()):
+            await reply("You already have a request waiting for a decision.")
+            return
+
+        request = {
+            "user_id": str(user.id),
+            "username": user.name,
+            "display_name": user.display_name,
+            "start_date": start.strftime(date_format),
+            "end_date": end.strftime(date_format),
+            "reason": reason.strip(),
+            "tab": tab.value if tab else None,
+        }
+        cd_active, error = await check_cooldown(request)
+        if error:
+            await reply(f"Couldn't check your LOA cooldown, so nothing was sent ({error}).")
+            return
+        request["cooldown_shown"] = cd_active
+
+        days = (end - start).days + 1
+        lines = [
+            f"**LOA request** from {user.mention}",
+            f"`{request['start_date']}` to `{request['end_date']}` (`{days}` day(s))",
+            f"Reason: {discord.utils.escape_markdown(request['reason'])}",
+        ]
+        if request["tab"]:
+            lines.append(f"Tab: {request['tab']}")
+        if cd_active:
+            lines.append("⚠️ **LOA cooldown is active.** Approving breaks it.")
+        if days > 14:
+            lines.append("⚠️ Over 14 days: needs senior approval.")
+        elif days > 7:
+            lines.append("⚠️ Over 7 days: counts as an extension.")
+
+        try:
+            channel = bot.get_channel(channel_id) or await bot.fetch_channel(channel_id)
+            message = await channel.send(
+                "\n".join(lines), view=RequestView(),
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+        except discord.HTTPException:
+            await reply("I couldn't post in the request channel. Check my permissions there.")
+            return
+        state["requests"][str(message.id)] = request
+        save_state(state)
+        await reply("Your LOA request was sent.")
+
+    @bot.tree.command(name="loaend", description="End someone's LOA role early (does not edit the sheet)")
+    @app_commands.guild_only()
+    async def loaend(interaction: discord.Interaction, member: discord.Member):
+        if not has_allowed_role(interaction.user):
+            await interaction.response.send_message(
+                "You don't have permission to use this command.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True)
+        async with role_lock:
+            mine = [e for e in state["roles"]
+                    if e["user_id"] == member.id and e["guild_id"] == interaction.guild_id]
+            role = interaction.guild.get_role(role_id)
+            try:
+                if role:
+                    await member.remove_roles(role, reason=f"LOA ended by {interaction.user}")
+            except discord.HTTPException:
+                await interaction.followup.send("I couldn't remove the role.", ephemeral=True)
+                return
+            for entry in mine:
+                state["roles"].remove(entry)
+            save_state(state)
+        await interaction.followup.send(
+            f"Removed the LOA role from {member.mention}. The sheet was not changed.",
+            ephemeral=True)
+
+    @tasks.loop(minutes=10)
+    async def role_timer():
+        try:
+            await sync_roles()
+        except Exception as exc:  # keep the timer running
+            print(f"LOA timer error: {exc!r}")
+
+    @role_timer.before_loop
+    async def before_timer():
+        await bot.wait_until_ready()
+
+    async def setup_hook():
+        bot.add_view(RequestView())
+        role_timer.start()
+
+    bot.setup_hook = setup_hook
