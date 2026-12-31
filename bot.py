@@ -1,3 +1,4 @@
+import asyncio
 from datetime import datetime
 import os
 from zoneinfo import ZoneInfo
@@ -49,13 +50,22 @@ def parse_date(date_str: str):
         return None
 
 
-def post_to_sheet(payload: dict) -> tuple[int, dict | str]:
+def _post_to_sheet_blocking(payload: dict) -> tuple[int, dict | str]:
     body = {"secret": WEBHOOK_SECRET, **payload}
     res = requests.post(WEB_APP_URL, json=body, timeout=15)
     try:
         return res.status_code, res.json()
     except ValueError:
         return res.status_code, res.text
+
+
+async def post_to_sheet(payload: dict) -> tuple[int, dict | str]:
+    # Run the request in a thread so the bot stays responsive while waiting.
+    try:
+        return await asyncio.to_thread(_post_to_sheet_blocking, payload)
+    except requests.RequestException as exc:
+        # Status 0 means no reply. The details are left out to keep the URL private.
+        return 0, f"Request failed: {type(exc).__name__}"
 
 
 @bot.event
@@ -95,7 +105,7 @@ class LoaConfirmView(discord.ui.View):
             content="Confirmed. Applying LOA...", view=self
         )
 
-        status, data = post_to_sheet(self.payload)
+        status, data = await post_to_sheet(self.payload)
         if status == 200 and isinstance(data, dict) and data.get("ok"):
             ext_label = " *(Extension)*" if self.payload.get("is_extension") else ""
             cd_label = " *(Cooldown Broken)*" if self.payload.get("cd_broken") else ""
@@ -198,7 +208,7 @@ async def loa(
     target = member or interaction.user
     await interaction.response.defer(thinking=True)
 
-    check_status, check_data = post_to_sheet(
+    check_status, check_data = await post_to_sheet(
         {
             "type": "loa_check",
             "user_id": str(target.id),
@@ -210,17 +220,25 @@ async def loa(
         }
     )
 
-    cd_active = False
-    cd_info = ""
-    if check_status == 200 and isinstance(check_data, dict) and check_data.get("ok"):
-        cd_active = bool(
-            check_data.get("cdActive")
-            or check_data.get("cd_active")
-            or check_data.get("isRed")
+    if not (
+        check_status == 200 and isinstance(check_data, dict) and check_data.get("ok")
+    ):
+        await interaction.followup.send(
+            f"Could not check the LOA cooldown (status `{check_status}`), "
+            "so nothing was logged. Please try again.",
+            ephemeral=True,
         )
-        cd_end = check_data.get("cdEndDate") or check_data.get("cd_end_date")
-        if cd_end:
-            cd_info = f" (CD end date: `{cd_end}`)"
+        return
+
+    cd_info = ""
+    cd_active = bool(
+        check_data.get("cdActive")
+        or check_data.get("cd_active")
+        or check_data.get("isRed")
+    )
+    cd_end = check_data.get("cdEndDate") or check_data.get("cd_end_date")
+    if cd_end:
+        cd_info = f" (CD end date: `{cd_end}`)"
 
     payload = {
         "type": "loa",
@@ -264,7 +282,7 @@ async def loa(
         )
         return
 
-    status, data = post_to_sheet(payload)
+    status, data = await post_to_sheet(payload)
 
     if status == 200 and isinstance(data, dict) and data.get("ok"):
         await interaction.followup.send(
@@ -309,7 +327,7 @@ async def logs_cmd(
         "action": action,
     }
 
-    status, data = post_to_sheet(payload)
+    status, data = await post_to_sheet(payload)
 
     if status != 200 or not isinstance(data, dict) or not data.get("ok"):
         err = data.get("error", data) if isinstance(data, dict) else data
@@ -357,7 +375,7 @@ async def revert_cmd(interaction: discord.Interaction, case_number: int):
         "issuer": str(interaction.user),
     }
 
-    status, data = post_to_sheet(payload)
+    status, data = await post_to_sheet(payload)
 
     if status != 200 or not isinstance(data, dict) or not data.get("ok"):
         err = data.get("error", "unknown") if isinstance(data, dict) else data
