@@ -28,7 +28,8 @@ def save_state(state: dict) -> None:
 
 
 def setup(bot, *, post_to_sheet, has_allowed_role, can_approve_over_14_days,
-          parse_date, timezone, date_format):
+          parse_date, timezone, date_format, start_date_choices,
+          can_change_tab, mod_tab_denied):
     role_id = int(os.environ.get("LOA_ROLE_ID") or 1531329652386431056)
     channel_id = int(os.environ.get("LOA_REQUEST_CHANNEL_ID") or 1574132067976085697)
     state = load_state()
@@ -133,6 +134,9 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_approve_over_14_days,
                 async def tell(text):
                     await interaction.followup.send(text, ephemeral=True)
 
+                if not can_change_tab(interaction.user, request["tab"]):
+                    await tell(mod_tab_denied)
+                    return
                 start = parse_date(request["start_date"])
                 end = parse_date(request["end_date"])
                 days = (end - start).days + 1
@@ -219,17 +223,19 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_approve_over_14_days,
         start_date="Start date in DD/MM/YYYY format",
         end_date="End date in DD/MM/YYYY format",
         reason="Reason for the LOA",
-        tab="Optional specific sheet tab",
+        tab="Sheet tab to change (All includes Moderators)",
     )
     @app_commands.choices(tab=[
-        app_commands.Choice(name=n, value=n) for n in ("Servicers", "Promoters", "Moderators")
+        app_commands.Choice(name=n, value=n)
+        for n in ("Servicers", "Promoters", "Moderators", "All")
     ])
+    @app_commands.autocomplete(start_date=start_date_choices)
     async def loarequest(
         interaction: discord.Interaction,
         start_date: str,
         end_date: str,
         reason: app_commands.Range[str, 1, 300],
-        tab: app_commands.Choice[str] | None = None,
+        tab: app_commands.Choice[str],
     ):
         async def reply(text):
             await interaction.followup.send(text, ephemeral=True)
@@ -257,7 +263,7 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_approve_over_14_days,
             "start_date": start.strftime(date_format),
             "end_date": end.strftime(date_format),
             "reason": reason.strip(),
-            "tab": tab.value if tab else None,
+            "tab": None if tab.value == "All" else tab.value,
         }
         cd_active, error = await check_cooldown(request)
         if error:
@@ -271,8 +277,9 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_approve_over_14_days,
             f"`{request['start_date']}` to `{request['end_date']}` (`{days}` day(s))",
             f"Reason: {discord.utils.escape_markdown(request['reason'])}",
         ]
-        if request["tab"]:
-            lines.append(f"Tab: {request['tab']}")
+        lines.append(f"Tab: {request['tab'] or 'All'}")
+        if request["tab"] not in ("Servicers", "Promoters"):
+            lines.append("⚠️ Includes Moderators: only Head of Mod can approve.")
         if cd_active:
             lines.append("⚠️ **LOA cooldown is active.** Approving breaks it.")
         if days > 14:
