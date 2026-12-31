@@ -29,8 +29,8 @@ def save_state(state: dict) -> None:
 
 def setup(bot, *, post_to_sheet, has_allowed_role, can_approve_over_14_days,
           parse_date, timezone, date_format):
-    role_id = int(os.environ.get("LOA_ROLE_ID") or 0)
-    channel_id = int(os.environ.get("LOA_REQUEST_CHANNEL_ID") or 0)
+    role_id = int(os.environ.get("LOA_ROLE_ID") or 1531329652386431056)
+    channel_id = int(os.environ.get("LOA_REQUEST_CHANNEL_ID") or 1574132067976085697)
     state = load_state()
     busy: set[str] = set()  # requests currently being approved or denied
     role_lock = asyncio.Lock()
