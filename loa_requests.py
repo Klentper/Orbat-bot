@@ -11,6 +11,7 @@ from discord import app_commands
 from discord.ext import tasks
 
 STATE_FILE = Path(__file__).with_name("loa_state.json")
+GARNET = 0x73121F  # dark red side bar on every LOA request card
 
 
 def load_state() -> dict:
@@ -119,14 +120,13 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_approve_over_14_days,
             state["requests"].pop(key, None)
             save_state(state)
             word = "Approved" if approved else "Denied"
-            colour = discord.Colour.green() if approved else discord.Colour.red()
             message = interaction.message
             if message.embeds:
                 embed = message.embeds[0]
             else:  # request posted before embeds were added
                 embed = discord.Embed(description=message.content)
-            embed.title = f"LOA request: {word}"
-            embed.colour = colour
+            embed.title = f"{'✅' if approved else '❌'} LOA request: {word}"
+            embed.colour = GARNET
             for index in reversed(range(len(embed.fields))):
                 if embed.fields[index].name == "Note":
                     embed.remove_field(index)
@@ -283,7 +283,7 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_approve_over_14_days,
         request["cooldown_shown"] = cd_active
 
         days = (end - start).days + 1
-        embed = discord.Embed(title="LOA request: Pending", colour=discord.Colour.gold())
+        embed = discord.Embed(title="⏳ LOA request: Pending", colour=GARNET)
         embed.add_field(name="Member", value=user.mention, inline=False)
         embed.add_field(name="Start", value=request["start_date"])
         embed.add_field(name="End", value=request["end_date"])
