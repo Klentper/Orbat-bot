@@ -221,6 +221,22 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_approve_over_14_days,
                 return
             try:
                 await interaction.response.defer()
+
+                async def tell(text):
+                    await interaction.followup.send(text, ephemeral=True)
+
+                # Denying needs the same rights as approving.
+                try:
+                    target = await interaction.guild.fetch_member(int(request["user_id"]))
+                except discord.HTTPException:
+                    target = None
+                if not can_change_tab(interaction.user, request["tab"], target):
+                    await tell(mod_tab_denied)
+                    return
+                days = (parse_date(request["end_date"]) - parse_date(request["start_date"])).days + 1
+                if days > 14 and not can_approve_over_14_days(interaction.user):
+                    await tell("LOAs over 14 days need Server Manager, Ownership or Server Owner to decide.")
+                    return
                 await self.finish(interaction, key, approved=False)
             finally:
                 busy.discard(key)
@@ -295,9 +311,9 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_approve_over_14_days,
             inline=False,
         )
         notes = []
-        # None as the approver asks: could someone other than Head of Mod approve?
+        # None as the approver asks: could an ordinary manager decide on this?
         if not can_change_tab(None, request["tab"], user):
-            notes.append("⚠️ Only Head of Mod can approve this one.")
+            notes.append("⚠️ Only Head of Mod, Ownership or the server owner can decide on this one.")
         if cd_active:
             notes.append("⚠️ **LOA cooldown is active.** Approving breaks it.")
         if days > 14:
