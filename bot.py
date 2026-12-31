@@ -186,6 +186,15 @@ MOD_TAB_DENIED = (
 )
 
 
+def is_ownership(user: discord.abc.User) -> bool:
+    """The server owner or anyone with the Ownership role."""
+    if not isinstance(user, discord.Member):
+        return False
+    if user.guild.owner_id == user.id:
+        return True
+    return any(role.id == ROLE_IDS["ownership"] for role in user.roles)
+
+
 OVER_14_DAY_ROLES = {"server manager", "ownership", "server owner"}
 
 
@@ -488,6 +497,7 @@ loa_requests.setup(
     start_date_choices=start_date_choices,
     can_change_tab=can_change_tab,
     mod_tab_denied=MOD_TAB_DENIED,
+    is_ownership=is_ownership,
 )
 
 bot.run(DISCORD_TOKEN)

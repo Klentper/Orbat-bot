@@ -30,7 +30,7 @@ def save_state(state: dict) -> None:
 
 def setup(bot, *, post_to_sheet, has_allowed_role, can_approve_over_14_days,
           parse_date, timezone, date_format, start_date_choices,
-          can_change_tab, mod_tab_denied):
+          can_change_tab, mod_tab_denied, is_ownership):
     role_id = int(os.environ.get("LOA_ROLE_ID") or 1531329652386431056)
     channel_id = int(os.environ.get("LOA_REQUEST_CHANNEL_ID") or 1574132067976085697)
     state = load_state()
@@ -39,6 +39,40 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_approve_over_14_days,
 
     def today() -> date:
         return datetime.now(timezone).date()
+
+    def current_loa(user_id: int, guild_id: int):
+        """The approved LOA this person is on today, if the bot has a record of it."""
+        now = today()
+        running = [
+            e for e in state["roles"]
+            if e["user_id"] == user_id and e["guild_id"] == guild_id
+            and parse_date(e["start_date"]) <= now <= parse_date(e["end_date"])
+        ]
+        return max(running, key=lambda e: parse_date(e["end_date"]), default=None)
+
+    def needs_ownership(request: dict) -> bool:
+        """Extensions over 7 days, or bringing the LOA to 14 days or more."""
+        end = parse_date(request["end_date"])
+        added = (end - parse_date(request["old_end_date"])).days
+        total = (end - parse_date(request["start_date"])).days + 1
+        return added > 7 or total >= 14
+
+    async def may_decide(interaction: discord.Interaction, request: dict) -> str | None:
+        """Why this person can't approve or deny the request, or None if they can."""
+        try:
+            target = await interaction.guild.fetch_member(int(request["user_id"]))
+        except discord.HTTPException:
+            target = None
+        if not can_change_tab(interaction.user, request["tab"], target):
+            return mod_tab_denied
+        if request.get("kind") == "extension":
+            if needs_ownership(request) and not is_ownership(interaction.user):
+                return "This extension needs **Ownership** or the server owner."
+            return None
+        days = (parse_date(request["end_date"]) - parse_date(request["start_date"])).days + 1
+        if days > 14 and not can_approve_over_14_days(interaction.user):
+            return "LOAs over 14 days need Server Manager, Ownership or Server Owner."
+        return None
 
     async def check_cooldown(request: dict):
         status, data = await post_to_sheet({
@@ -125,7 +159,8 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_approve_over_14_days,
                 embed = message.embeds[0]
             else:  # request posted before embeds were added
                 embed = discord.Embed(description=message.content)
-            embed.title = f"{'✅' if approved else '❌'} LOA request: {word}"
+            kind = "LOA extension" if "extension" in (embed.title or "") else "LOA request"
+            embed.title = f"{'✅' if approved else '❌'} {kind}: {word}"
             embed.colour = GARNET
             for index in reversed(range(len(embed.fields))):
                 if embed.fields[index].name == "Note":
@@ -146,23 +181,26 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_approve_over_14_days,
                 async def tell(text):
                     await interaction.followup.send(text, ephemeral=True)
 
-                try:
-                    target = await interaction.guild.fetch_member(int(request["user_id"]))
-                except discord.HTTPException:
-                    target = None
-                if not can_change_tab(interaction.user, request["tab"], target):
-                    await tell(mod_tab_denied)
+                problem = await may_decide(interaction, request)
+                if problem:
+                    await tell(problem)
                     return
+                extension = request.get("kind") == "extension"
                 start = parse_date(request["start_date"])
                 end = parse_date(request["end_date"])
                 days = (end - start).days + 1
-                if days > 14 and not can_approve_over_14_days(interaction.user):
-                    await tell("LOAs over 14 days need Server Manager, Ownership or Server Owner approval.")
-                    return
                 if end < today():
                     await tell("These dates have already passed. Deny it and ask for a new request.")
                     return
-                cd_active, error = await check_cooldown(request)
+                entry = None
+                if extension:
+                    entry = current_loa(int(request["user_id"]), interaction.guild_id)
+                    if entry is None or entry["end_date"] != request["old_end_date"]:
+                        await tell("That LOA has ended or changed. Deny this and ask for a new request.")
+                        return
+                    cd_active, error = False, None  # no cooldown check for extensions
+                else:
+                    cd_active, error = await check_cooldown(request)
                 if error:
                     await tell(f"Could not check the LOA cooldown, so nothing was logged ({error}).")
                     return
@@ -183,7 +221,7 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_approve_over_14_days,
                     "start_date": request["start_date"],
                     "end_date": request["end_date"],
                     "duration_days": days,
-                    "is_extension": days > 7,
+                    "is_extension": extension or days > 7,
                     "cd_broken": cd_active,
                     "reason": request["reason"],
                     "tab": request["tab"],
@@ -195,14 +233,18 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_approve_over_14_days,
                     )
                     return
 
-                state["roles"].append({
-                    "guild_id": interaction.guild_id,
-                    "user_id": int(request["user_id"]),
-                    "role_id": role_id,
-                    "start_date": request["start_date"],
-                    "end_date": request["end_date"],
-                    "granted": False,
-                })
+                if extension:
+                    entry["end_date"] = request["end_date"]
+                else:
+                    state["roles"].append({
+                        "guild_id": interaction.guild_id,
+                        "user_id": int(request["user_id"]),
+                        "role_id": role_id,
+                        "start_date": request["start_date"],
+                        "end_date": request["end_date"],
+                        "tab": request["tab"],
+                        "granted": False,
+                    })
                 await self.finish(interaction, key, approved=True)
                 problems = await sync_roles()
                 if problems:
@@ -226,16 +268,9 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_approve_over_14_days,
                     await interaction.followup.send(text, ephemeral=True)
 
                 # Denying needs the same rights as approving.
-                try:
-                    target = await interaction.guild.fetch_member(int(request["user_id"]))
-                except discord.HTTPException:
-                    target = None
-                if not can_change_tab(interaction.user, request["tab"], target):
-                    await tell(mod_tab_denied)
-                    return
-                days = (parse_date(request["end_date"]) - parse_date(request["start_date"])).days + 1
-                if days > 14 and not can_approve_over_14_days(interaction.user):
-                    await tell("LOAs over 14 days need Server Manager, Ownership or Server Owner to decide.")
+                problem = await may_decide(interaction, request)
+                if problem:
+                    await tell(problem)
                     return
                 await self.finish(interaction, key, approved=False)
             finally:
@@ -279,6 +314,9 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_approve_over_14_days,
             await reply("An LOA must be at least 3 days.")
             return
         user = interaction.user
+        if any(role.id == role_id for role in user.roles):
+            await reply("You're already on LOA. Use `/loaextend` to extend it.")
+            return
         if any(r["user_id"] == str(user.id) for r in state["requests"].values()):
             await reply("You already have a request waiting for a decision.")
             return
@@ -334,6 +372,86 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_approve_over_14_days,
         state["requests"][str(message.id)] = request
         save_state(state)
         await reply("Your LOA request was sent.")
+
+    @bot.tree.command(name="loaextend", description="Request an extension of your current LOA")
+    @app_commands.guild_only()
+    @app_commands.describe(
+        new_end_date="New end date in DD/MM/YYYY format",
+        reason="Reason for the extension",
+    )
+    async def loaextend(
+        interaction: discord.Interaction,
+        new_end_date: str,
+        reason: app_commands.Range[str, 1, 300],
+    ):
+        async def reply(text):
+            await interaction.followup.send(text, ephemeral=True)
+
+        await interaction.response.defer(ephemeral=True)
+        user = interaction.user
+        if not any(role.id == role_id for role in user.roles):
+            await reply("You need the LOA role to request an extension. Use `/loarequest`.")
+            return
+        entry = current_loa(user.id, interaction.guild_id)
+        if entry is None or "tab" not in entry:
+            await reply("I don't have full details of your current LOA, so ask management to log the extension.")
+            return
+        new_end = parse_date(new_end_date)
+        old_end = parse_date(entry["end_date"])
+        if not new_end:
+            await reply("Invalid date format. Use `DD/MM/YYYY`.")
+            return
+        if new_end <= old_end:
+            await reply(f"The new end date must be after your current one (`{entry['end_date']}`).")
+            return
+        if any(r["user_id"] == str(user.id) for r in state["requests"].values()):
+            await reply("You already have a request waiting for a decision.")
+            return
+
+        request = {
+            "kind": "extension",
+            "user_id": str(user.id),
+            "username": user.name,
+            "display_name": user.display_name,
+            "start_date": entry["start_date"],
+            "old_end_date": entry["end_date"],
+            "end_date": new_end.strftime(date_format),
+            "reason": reason.strip(),
+            "tab": entry["tab"],
+            "cooldown_shown": False,
+        }
+        added = (new_end - old_end).days
+        total = (new_end - parse_date(entry["start_date"])).days + 1
+
+        embed = discord.Embed(title="⏳ LOA extension: Pending", colour=GARNET)
+        embed.add_field(name="Member", value=user.mention, inline=False)
+        embed.add_field(name="Current end", value=entry["end_date"])
+        embed.add_field(name="New end", value=request["end_date"])
+        embed.add_field(name="Added", value=f"{added} day" + ("" if added == 1 else "s"))
+        embed.add_field(name="Total length", value=f"{total} days")
+        embed.add_field(name="Tab", value=request["tab"] or "All")
+        embed.add_field(
+            name="Reason",
+            value=discord.utils.escape_markdown(request["reason"]),
+            inline=False,
+        )
+        notes = []
+        if not can_change_tab(None, request["tab"], user):
+            notes.append("⚠️ Only Head of Mod, Ownership or the server owner can decide on this one.")
+        if needs_ownership(request):
+            notes.append("⚠️ Needs Ownership or the server owner.")
+        if notes:
+            embed.add_field(name="Note", value="\n".join(notes), inline=False)
+
+        try:
+            channel = bot.get_channel(channel_id) or await bot.fetch_channel(channel_id)
+            message = await channel.send(embed=embed, view=RequestView())
+        except discord.HTTPException:
+            await reply("I couldn't post in the request channel. Check my permissions there.")
+            return
+        state["requests"][str(message.id)] = request
+        save_state(state)
+        await reply("Your extension request was sent.")
 
     @bot.tree.command(name="loaend", description="End someone's LOA role early (does not edit the sheet)")
     @app_commands.guild_only()
