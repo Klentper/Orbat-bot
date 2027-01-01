@@ -220,7 +220,60 @@ PAGES = {
     "Strikes don't match": ("⚠️ Strikes", "Fix the role or the sheet."),
     "Rows with no Discord ID": ("🆔 No ID on sheet", "Add their ID."),
     "Ranks not checked (no role with this name)": ("🔧 Not checked", "Tell the dev which role."),
+    "Trial ends": ("⏳ Trials", "Promote, extend or remove once ended."),
+    "LOA ends": ("🌴 LOAs", "When each LOA ends."),
+    "Strikes expire": ("📌 Strike expiry", "When each active strike runs out."),
+    "Blacklists expire": ("⛔ Blacklists", "When each blacklist runs out."),
 }
+
+
+def expiries(data: dict, members: list, today, parse_date) -> list:
+    """Lines listing when trials, LOAs, strikes and blacklists end, soonest first."""
+    ids = {
+        m["user"]["username"].lower(): int(m["user"]["id"])
+        for m in members if m["user"].get("username")
+    }
+
+    def who(name: str, raw_id: str = "") -> str:
+        digits = re.sub(r"\D", "", raw_id)
+        uid = int(digits) if digits else ids.get(name.strip().lower())
+        return f"<@{uid}> (`{uid}`)" if uid else f"`{name}`"
+
+    found = {title: {} for title in
+             ("Trial ends", "LOA ends", "Strikes expire", "Blacklists expire")}
+
+    def add(title: str, end_text: str, line: str):
+        # Someone listed on two tabs is shown once.
+        found[title][line] = parse_date(end_text) or today.max
+
+    for row in data.get("rows", []):
+        name = row["username"].strip()
+        if not name:
+            continue
+        person = who(name, row["discord_id"])
+        match = re.search(r"Trial until (\d{1,2}/\d{1,2}/\d{4})", row.get("notes", ""))
+        end = parse_date(match.group(1)) if match else None
+        if end:
+            late = " ❗ended" if end < today else ""
+            add("Trial ends", match.group(1), f"{person} `{match.group(1)}`{late}")
+        end = parse_date(row.get("loa_end", ""))
+        if end and end >= today:
+            start = parse_date(row.get("loa_start", ""))
+            later = f" (starts `{row['loa_start']}`)" if start and start > today else ""
+            add("LOA ends", row["loa_end"], f"{person} `{row['loa_end']}`{later}")
+    for item in data.get("strike_list", []):
+        add("Strikes expire", item["end"], f"{who(item['username'])} `{item['end']}`")
+    for item in data.get("blacklist_list", []):
+        end = "permanent" if item["end"] == "Never" else f"`{item['end']}`"
+        add("Blacklists expire", item["end"],
+            f"{who(item['username'], item['discord_id'])} {end}")
+
+    report = []
+    for title, lines in found.items():
+        if lines:
+            report.append(f"**{title}** ({len(lines)})")
+            report.extend(f"• {line}" for line in sorted(lines, key=lines.get))
+    return report
 
 
 def pages(report: list, per_page: int = 10) -> list:
@@ -246,7 +299,7 @@ def summary(boxes: list) -> str:
     return "\n".join(dict.fromkeys(heading for heading, _ in boxes))
 
 
-def setup(bot, *, post_to_sheet, staff_id, mod_id):
+def setup(bot, *, post_to_sheet, staff_id, mod_id, parse_date, today_date):
     async def all_members(guild_id: int) -> list:
         """Ask Discord for every member, 1000 at a time."""
         members, after = [], None
@@ -313,12 +366,16 @@ def setup(bot, *, post_to_sheet, staff_id, mod_id):
 
         roles = {r.id: r.name for r in interaction.guild.roles if not r.is_default()}
         report = compare(data["rows"], members, roles, staff_id, mod_id)
+        report += expiries(data, members, today_date(), parse_date)
         boxes = pages(report)
         if not boxes:
             await interaction.followup.send(embed=discord.Embed(
                 title="✅ Orbat check", description="All good.", colour=GARNET))
             return
-        boxes.insert(0, ("📋 Orbat check", summary(boxes)))
+        overview = summary(boxes)
+        if "strike_list" not in data:
+            overview += "\n\nUpdate the Apps Script to see strike and blacklist dates."
+        boxes.insert(0, ("📋 Orbat check", overview))
         embeds = []
         for number, (heading, text) in enumerate(boxes, 1):
             embed = discord.Embed(title=heading, description=text, colour=GARNET)

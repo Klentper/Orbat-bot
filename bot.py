@@ -635,6 +635,8 @@ orbat_check.setup(
     post_to_sheet=post_to_sheet,
     staff_id=STAFF_ROLE_ID,
     mod_id=MOD_TEAM_ROLE_ID,
+    parse_date=parse_date,
+    today_date=today_date,
 )
 
 end_dates.setup(
