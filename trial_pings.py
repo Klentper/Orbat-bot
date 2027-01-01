@@ -1,4 +1,4 @@
-"""Pings Management once when someone's trial has ended."""
+"""Pings Management when trials have ended, at most once a day."""
 
 import json
 import os
@@ -50,8 +50,9 @@ def setup(bot, *, post_to_sheet, split_messages, parse_date, timezone, role_id):
 
     async def check():
         now = datetime.now(timezone)
-        if now.hour < FIRST_HOUR:
-            return
+        today_key = f"pinged on {now.date().isoformat()}"
+        if now.hour < FIRST_HOUR or today_key in pinged:
+            return  # anything new waits for tomorrow
         status, data = await post_to_sheet({"type": "roster"})
         if not (status == 200 and isinstance(data, dict) and data.get("ok")):
             return  # try again next hour
@@ -64,7 +65,8 @@ def setup(bot, *, post_to_sheet, split_messages, parse_date, timezone, role_id):
         for message in split_messages(lines):
             await channel.send(message, allowed_mentions=discord.AllowedMentions(
                 everyone=False, users=False, roles=[discord.Object(role_id)]))
-        pinged.update(new)
+        pinged.difference_update({k for k in pinged if k.startswith("pinged on ")})
+        pinged.update(new, [today_key])
         save_pinged(pinged)
 
     @tasks.loop(hours=1)
