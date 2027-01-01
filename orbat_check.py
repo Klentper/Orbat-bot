@@ -77,6 +77,8 @@ def compare(rows: list, members: list, roles: dict, staff_id: int, mod_id: int) 
         name = re.sub(r"([\\*_~`|>])", r"\\\1", name)
         return f"**{name}** (`{user.get('username') or '?'}`, ID `{uid}`)"
 
+    places: dict[int, list] = {}  # Discord ID -> sections they are listed in
+    section_of: dict[int, list] = {}  # role ID -> sections on the sheet that use it
     row_ids: dict[str, str] = {}  # username on the sheet -> ID on that row
     owners_listed = set()
     listed = set()
@@ -104,6 +106,8 @@ def compare(rows: list, members: list, roles: dict, staff_id: int, mod_id: int) 
                 owners_listed.add(uid)
             continue
         listed.add(uid)
+        if where not in places.setdefault(uid, []):
+            places[uid].append(where)
         if "strikes" in row:
             count = re.search(r"\d+", str(row["strikes"]))
             strikes[uid] = max(strikes.get(uid, 0), min(int(count.group()), 3) if count else 0)
@@ -128,12 +132,22 @@ def compare(rows: list, members: list, roles: dict, staff_id: int, mod_id: int) 
             unmatched.add(where)
         for rid in wanted_ids:
             in_section.setdefault(rid, set()).add(uid)
+            if where not in section_of.setdefault(rid, []):
+                section_of[rid].append(where)
         if uid not in people:
             gone.append(f"{username or '?'}, ID `{uid}` ({where})")
             continue
         if wanted_ids and not held[uid] & set(wanted_ids):
             needed = " or ".join(f"**{roles[rid]}**" for rid in wanted_ids)
             wrong_rank.append(f"{who(uid)} is in {where} without the {needed} role")
+
+    def belongs(rid: int) -> str:
+        """Where on the orbat someone with this role should be."""
+        if rid in section_of:
+            return " or ".join(section_of[rid])
+        if rid in RANK_LEVELS:
+            return f"the {RANK_LEVELS[rid][0]} tab"
+        return "a Managers section"
 
     ranked = {uid for uid, have in held.items() if have & RANK_IDS}
     not_listed = []
@@ -143,7 +157,10 @@ def compare(rows: list, members: list, roles: dict, staff_id: int, mod_id: int) 
         if username in row_ids:
             sheet_id = row_ids[username] or "no ID"
             hint = f": a row has this username but `{sheet_id}` as the ID"
-        not_listed.append(who(uid) + hint)
+        ranks = "".join(
+            f"\n  ↳ has **{roles[rid]}**, add to {belongs(rid)}"
+            for rid in sorted(held[uid] & RANK_IDS, key=str) if rid in roles)
+        not_listed.append(who(uid) + hint + ranks)
     owners_missing = [who(uid) for uid in sorted((OWNER_IDS & people.keys()) - owners_listed)]
 
     def covered(uid: int, role_id: int) -> bool:
@@ -157,11 +174,17 @@ def compare(rows: list, members: list, roles: dict, staff_id: int, mod_id: int) 
     any_staff = GENERAL_STAFF_IDS | {staff_id, mod_id}
     extra_role = [
         f"{who(uid)} has **{roles[rid]}** but isn't in that section"
+        f"\n  ↳ should be in {belongs(rid)}, listed in {', '.join(places.get(uid, []))}"
         for rid, listed_here in in_section.items() if rid not in any_staff
         for uid, have in held.items() if rid in have and uid in listed and uid not in listed_here and not covered(uid, rid)
     ]
 
-    no_rank = [who(uid) for uid, have in held.items()
+    def staff_roles(uid: int) -> str:
+        names = [roles[r] for r in sorted(held[uid] & any_staff) if r in roles]
+        on = ", ".join(places.get(uid, [])) or "not on the orbat"
+        return f"\n  ↳ has {', '.join(f'**{n}**' for n in names)}, listed in: {on}"
+
+    no_rank = [who(uid) + staff_roles(uid) for uid, have in held.items()
                if have & any_staff and not have & RANK_IDS
                and uid not in top and uid not in OWNER_IDS]
     wrong_strikes = []
@@ -228,8 +251,14 @@ def pages(report: list, limit: int = 3500) -> list:
     for title, count, lines in groups:
         heading, explanation = PAGES[title]
         chunks = [f"*{explanation}*\n"]
-        for line in lines:
-            line = line[:500]
+        entries = []
+        for line in "\n".join(lines).split("\n"):
+            if line.startswith("  ↳") and entries:
+                entries[-1] += "\n" + line
+            else:
+                entries.append(line)
+        for line in entries:
+            line = line[:800]
             if len(chunks[-1]) + len(line) + 1 > limit:
                 chunks.append("")
             chunks[-1] += "\n" + line
