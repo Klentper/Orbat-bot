@@ -99,13 +99,14 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_change_tab, parse_date,
     @app_commands.describe(
         member="Who to add (fills in username and Discord ID)",
         tab="Sheet tab",
-        section="Section on that tab",
+        section="Rank (section on that tab) to add them to",
         timezone="For example UTC+2",
         status="Defaults to Active",
-        last_movement="DD/MM/YYYY, defaults to today",
+        last_movement="When they joined this rank, DD/MM/YYYY (defaults to today)",
         vouches="Servicers only",
         notes="Optional note",
     )
+    @app_commands.rename(section="rank", last_movement="movement")
     @app_commands.choices(
         tab=[app_commands.Choice(name=t, value=t) for t in TABS],
         status=[app_commands.Choice(name=s, value=s) for s in ("Active", "On Trial")],
