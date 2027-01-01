@@ -69,7 +69,7 @@ def simple(name: str) -> str:
 
 
 def compare(rows: list, members: list, roles: dict, staff_id: int, mod_id: int,
-            anywhere: list = ()) -> list:
+            anywhere: list = (), strike_list: list | None = None) -> list:
     """rows come from the sheet, members from Discord, roles maps role ID to name.
 
     anywhere holds every cell on the orbat tabs, so someone written outside the
@@ -150,9 +150,16 @@ def compare(rows: list, members: list, roles: dict, staff_id: int, mod_id: int,
             in_section.setdefault(rid, set()).add(uid)
             if where not in section_of.setdefault(rid, []):
                 section_of[rid].append(where)
-        if wanted_ids and not held[uid] & set(wanted_ids):
+        # A higher role in the same track (manager roles too) is enough.
+        above = 1562419160770678936 in held[uid] or (
+            rank is not None and any(
+                RANK_LEVELS[r][0] == rank[0] and RANK_LEVELS[r][1] > rank[1]
+                for r in held[uid] if r in RANK_LEVELS))
+        if wanted_ids and not above and not held[uid] & set(wanted_ids):
             needed = " or ".join(f"**{roles[rid]}**" for rid in wanted_ids)
-            wrong_rank.append(f"{who(uid)} needs {needed} ({where})")
+            wrong_rank.append(
+                f"{who(uid)} is on the **{row['tab']}** tab under "
+                f"{row['section'] or 'no section'}, but has no {needed} role")
 
     def belongs(rid: int) -> str:
         """Where on the orbat someone with this role should be."""
@@ -198,13 +205,28 @@ def compare(rows: list, members: list, roles: dict, staff_id: int, mod_id: int,
     no_rank = [who(uid) + staff_roles(uid) for uid, have in held.items()
                if have & any_staff and not have & RANK_IDS
                and uid not in top and uid not in OWNER_IDS]
+    if strike_list is not None:
+        # Count the Strikes tab itself: the Strikes column on a row can be out of date.
+        names: dict[int, set] = {}
+        for row in rows:
+            name = row["username"].strip().lower().lstrip("@")
+            digits = re.sub(r"\D", "", row["discord_id"])
+            uid = by_username.get(name) or (int(digits) if digits else None)
+            if uid in people and uid not in OWNER_IDS:
+                names.setdefault(uid, set()).update(
+                    {name, people[uid]["user"].get("username", "").lower()} - {""})
+        strikes = {
+            uid: min(3, sum(e["username"].strip().lower() in known for e in strike_list))
+            for uid, known in names.items()
+        }
     wrong_strikes = []
     for uid, on_sheet in strikes.items():
         if uid not in held:
             continue
         on_discord = max((n for n, rid in STRIKE_IDS.items() if rid in held[uid]), default=0)
         if on_discord != on_sheet:
-            wrong_strikes.append(f"{who(uid)} sheet {on_sheet}, Discord {on_discord}")
+            wrong_strikes.append(
+                f"{who(uid)} Strikes tab {on_sheet}, Discord role {on_discord}")
 
     report = []
     for title, entries in (
@@ -231,7 +253,8 @@ PAGES = {
     "Owners missing from the Ownership section": ("👑 Owners not listed", "Add to Ownership."),
     "Have a rank role but aren't on the orbat": ("➕ Not on orbat", "Add with /adduser."),
     "On the orbat but left the server": ("🚪 Left server", "Remove with /removeuser."),
-    "Missing the role for their section": ("🎭 Missing role", "Give the role."),
+    "Missing the role for their section": (
+        "🎭 Missing role", "Give the role, or remove their row if they shouldn't be on that tab."),
     "Have a rank role for another section": ("🔀 Extra role", "Remove the role or add them there."),
     "Staff without any rank role": ("❔ No rank", "Give a rank role."),
     "Strikes don't match": ("⚠️ Strikes", "Fix the role or the sheet."),
@@ -399,7 +422,7 @@ def setup(bot, *, post_to_sheet, staff_id, mod_id):
 
         roles = {r.id: r.name for r in interaction.guild.roles if not r.is_default()}
         report = compare(data["rows"], members, roles, staff_id, mod_id,
-                         data.get("cells", []))
+                         data.get("cells", []), data.get("strike_list"))
         boxes = pages(report)
         if not boxes:
             await interaction.followup.send(embed=discord.Embed(
