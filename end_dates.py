@@ -1,44 +1,33 @@
-"""/enddates: when trials and LOAs on the roster end."""
-
-import re
-from datetime import datetime
+"""/enddates: when trials, LOAs, strikes and blacklists end."""
 
 import discord
 from discord import app_commands
 
+from orbat_check import all_members, expiries, pages, send_pages, summary
 
-def collect(rows: list, today, parse_date) -> tuple[list, list]:
-    """Return (trials, loas) as lines sorted by end date."""
-    trials, loas = [], []
-    for row in rows:
-        name = row["username"].strip()
-        if not name:
-            continue
-        where = f"{row['tab']} / {row['section'] or 'no section'}"
-        label = f"**{discord.utils.escape_markdown(name)}** ({where})"
-
-        match = re.search(r"Trial until (\d{1,2}/\d{1,2}/\d{4})", row.get("notes", ""))
-        end = parse_date(match.group(1)) if match else None
-        if end:
-            late = " ⚠️ **date has passed**" if end < today else ""
-            trials.append((end, f"• {label}: ends `{match.group(1)}`{late}"))
-
-        end = parse_date(row.get("loa_end", ""))
-        if end and end >= today:
-            start = parse_date(row.get("loa_start", ""))
-            later = f", starts `{row['loa_start']}`" if start and start > today else ""
-            loas.append((end, f"• {label}: ends `{row['loa_end']}`{later}"))
-    return [line for _, line in sorted(trials)], [line for _, line in sorted(loas)]
+# Choice -> the section title expiries() uses for it
+CHOICES = {
+    "Trials": "Trial ends", "LOAs": "LOA ends",
+    "Strikes": "Strikes expire", "Blacklists": "Blacklists expire",
+}
 
 
-def setup(bot, *, post_to_sheet, has_allowed_role, split_messages, staff_role_ids,
-          parse_date, today_date):
-    @bot.tree.command(name="enddates", description="Show when trials and LOAs end")
+def only(report: list, title: str) -> list:
+    """Keep one section of the report."""
+    kept, keeping = [], False
+    for line in report:
+        if line.startswith("**"):
+            keeping = line.startswith(f"**{title}**")
+        if keeping:
+            kept.append(line)
+    return kept
+
+
+def setup(bot, *, post_to_sheet, has_allowed_role, staff_role_ids, parse_date, today_date):
+    @bot.tree.command(name="enddates", description="When trials, LOAs, strikes and blacklists end")
     @app_commands.guild_only()
-    @app_commands.describe(show="What to list (defaults to both)")
-    @app_commands.choices(show=[
-        app_commands.Choice(name=n, value=n) for n in ("Trials", "LOAs", "Both")
-    ])
+    @app_commands.describe(show="What to list (defaults to everything)")
+    @app_commands.choices(show=[app_commands.Choice(name=n, value=n) for n in CHOICES])
     async def enddates(
         interaction: discord.Interaction,
         show: app_commands.Choice[str] | None = None,
@@ -53,18 +42,22 @@ def setup(bot, *, post_to_sheet, has_allowed_role, split_messages, staff_role_id
         if not (status == 200 and isinstance(data, dict) and data.get("ok")):
             await interaction.followup.send(f"Couldn't read the sheet (status `{status}`).")
             return
-        rows = data.get("rows")
-        if not rows or "notes" not in rows[0]:
+        if "strike_list" not in data:
             await interaction.followup.send(
                 "The Apps Script isn't updated for `/enddates` yet.")
             return
-        trials, loas = collect(rows, today_date(), parse_date)
-        choice = show.value if show else "Both"
-        lines = []
-        if choice in ("Trials", "Both"):
-            lines += [f"**Trials** ({len(trials)})", *(trials or ["• None"])]
-        if choice in ("LOAs", "Both"):
-            lines += [f"**LOAs** ({len(loas)})", *(loas or ["• None"])]
-        for message in split_messages(lines):
-            await interaction.followup.send(
-                message, allowed_mentions=discord.AllowedMentions.none())
+        try:
+            # Only used to turn usernames on the Strikes tab into mentions.
+            members = await all_members(bot, interaction.guild_id)
+        except discord.HTTPException:
+            members = []
+        report = expiries(data, members, today_date(), parse_date)
+        if show:
+            report = only(report, CHOICES[show.value])
+        boxes = pages(report)
+        if not boxes:
+            await interaction.followup.send("Nothing is due to end.")
+            return
+        if len(boxes) > 1:
+            boxes.insert(0, ("📅 End dates", summary(boxes)))
+        await send_pages(interaction, boxes)
