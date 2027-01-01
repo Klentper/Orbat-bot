@@ -33,7 +33,7 @@ def save_removed(data: dict) -> None:
 SERVICER_STAFF_ID = 1565995330821038181
 SUPPORT_STAFF_ID = 1575520786561761462
 # Removed only when someone is no longer on any tab, besides the Staff role.
-GENERAL_ROLE_IDS = {SUPPORT_STAFF_ID, SECTION_ROLE_IDS["headmanager"]}
+GENERAL_ROLE_IDS = {SECTION_ROLE_IDS["headmanager"]}
 
 TABS = ("Servicers", "Promoters", "Moderators")
 BLACKLIST_IDS = {"Staff": 1560591916654006403, "Mod": 1567191725095788794}
@@ -54,7 +54,10 @@ ERRORS = {
 
 def roles_to_remove(removed: set, remaining: set, staff_id: int, mod_id: int) -> set:
     """Role IDs that go with the removed tabs. Strike and Ownership roles stay."""
-    extra = {"Servicers": {SERVICER_STAFF_ID}, "Moderators": {mod_id}}
+    extra = {
+        "Servicers": {SERVICER_STAFF_ID}, "Promoters": {SUPPORT_STAFF_ID},
+        "Moderators": {mod_id},
+    }
     found = set()
     for tab in removed - remaining:
         found |= {SECTION_ROLE_IDS[name] for name in TRACKS[tab]} | extra.get(tab, set())
