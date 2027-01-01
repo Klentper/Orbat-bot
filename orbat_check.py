@@ -135,7 +135,7 @@ def compare(rows: list, members: list, roles: dict, staff_id: int, mod_id: int) 
             continue
         if wanted_ids and not held[uid] & set(wanted_ids):
             needed = " or ".join(f"**{roles[rid]}**" for rid in wanted_ids)
-            wrong_rank.append(f"{who(uid)} is in {where} without the {needed} role")
+            wrong_rank.append(f"{who(uid)} needs {needed} ({where})")
 
     def belongs(rid: int) -> str:
         """Where on the orbat someone with this role should be."""
@@ -152,11 +152,11 @@ def compare(rows: list, members: list, roles: dict, staff_id: int, mod_id: int) 
         hint = ""
         if username in row_ids:
             sheet_id = row_ids[username] or "no ID"
-            hint = f": a row has this username but `{sheet_id}` as the ID"
-        ranks = "".join(
-            f"\n  ↳ has **{roles[rid]}**, add to {belongs(rid)}"
+            hint = f" (row has wrong ID `{sheet_id}`)"
+        ranks = "; ".join(
+            f"**{roles[rid]}** → {belongs(rid)}"
             for rid in sorted(held[uid] & RANK_IDS, key=str) if rid in roles)
-        not_listed.append(who(uid) + hint + ranks)
+        not_listed.append(f"{who(uid)} {ranks}{hint}")
     owners_missing = [who(uid) for uid in sorted((OWNER_IDS & people.keys()) - owners_listed)]
 
     def covered(uid: int, role_id: int) -> bool:
@@ -169,16 +169,14 @@ def compare(rows: list, members: list, roles: dict, staff_id: int, mod_id: int) 
 
     any_staff = GENERAL_STAFF_IDS | {staff_id, mod_id}
     extra_role = [
-        f"{who(uid)} has **{roles[rid]}** but isn't in that section"
-        f"\n  ↳ should be in {belongs(rid)}, listed in {', '.join(places.get(uid, []))}"
+        f"{who(uid)} has **{roles[rid]}**, not in {belongs(rid)}"
         for rid, listed_here in in_section.items() if rid not in any_staff
         for uid, have in held.items() if rid in have and uid in listed and uid not in listed_here and not covered(uid, rid)
     ]
 
     def staff_roles(uid: int) -> str:
         names = [roles[r] for r in sorted(held[uid] & any_staff) if r in roles]
-        on = ", ".join(places.get(uid, [])) or "not on the orbat"
-        return f"\n  ↳ has {', '.join(f'**{n}**' for n in names)}, listed in: {on}"
+        return f" has {', '.join(f'**{n}**' for n in names)}"
 
     no_rank = [who(uid) + staff_roles(uid) for uid, have in held.items()
                if have & any_staff and not have & RANK_IDS
@@ -189,7 +187,7 @@ def compare(rows: list, members: list, roles: dict, staff_id: int, mod_id: int) 
             continue
         on_discord = max((n for n, rid in STRIKE_IDS.items() if rid in held[uid]), default=0)
         if on_discord != on_sheet:
-            wrong_strikes.append(f"{who(uid)}: sheet has {on_sheet}, Discord has {on_discord}")
+            wrong_strikes.append(f"{who(uid)} sheet {on_sheet}, Discord {on_discord}")
 
     report = []
     for title, entries in (
@@ -211,57 +209,41 @@ def compare(rows: list, members: list, roles: dict, staff_id: int, mod_id: int) 
 
 GARNET = 0x73121F
 
-# Title used by compare() -> (heading on the box, what to do about it)
+# Title used by compare() -> (page heading, what to do)
 PAGES = {
-    "Owners missing from the Ownership section": (
-        "👑 Owners not listed", "Add them to an Ownership section."),
-    "Have a rank role but aren't on the orbat": (
-        "➕ Missing from the orbat", "They have a rank role but no row. Add them with /adduser."),
-    "On the orbat but left the server": (
-        "🚪 Left the server", "Still on the orbat. Remove them with /removeuser."),
-    "Missing the role for their section": (
-        "🎭 Role missing", "Listed in a section but without its role."),
-    "Have a rank role for another section": (
-        "🔀 Extra rank role", "They hold a role for a section they aren't listed in."),
-    "Staff without any rank role": (
-        "❔ Staff with no rank", "They have a staff role but no rank role."),
-    "Strikes don't match": (
-        "⚠️ Strikes don't match", "The sheet and the strike role disagree."),
-    "Rows with no Discord ID": (
-        "🆔 No Discord ID", "Type their ID into the row, or they can't be checked."),
-    "Ranks not checked (no role with this name)": (
-        "🔧 Sections not checked", "The bot doesn't know which role these need."),
+    "Owners missing from the Ownership section": ("👑 Owners not listed", "Add to Ownership."),
+    "Have a rank role but aren't on the orbat": ("➕ Not on orbat", "Add with /adduser."),
+    "On the orbat but left the server": ("🚪 Left server", "Remove with /removeuser."),
+    "Missing the role for their section": ("🎭 Missing role", "Give the role."),
+    "Have a rank role for another section": ("🔀 Extra role", "Remove the role or add them there."),
+    "Staff without any rank role": ("❔ No rank", "Give a rank role."),
+    "Strikes don't match": ("⚠️ Strikes", "Fix the role or the sheet."),
+    "Rows with no Discord ID": ("🆔 No ID on sheet", "Add their ID."),
+    "Ranks not checked (no role with this name)": ("🔧 Not checked", "Tell the dev which role."),
 }
 
 
-def pages(report: list, limit: int = 3500) -> list:
-    """Turn compare() lines into (heading, text) boxes, splitting long lists."""
+def pages(report: list, per_page: int = 10) -> list:
+    """Turn compare() lines into short (heading, text) pages."""
     groups = []
     for line in report:
         header = re.fullmatch(r"\*\*(.+)\*\* \((\d+)\)", line)
         if header and header.group(1) in PAGES:
             groups.append((header.group(1), header.group(2), []))
         elif groups:
-            groups[-1][2].append(line)
-    boxes = []
+            # "Promoters / Promoters" is just "Promoters".
+            groups[-1][2].append(re.sub(r"\b(\w+) / \1\b", r"\1", line)[:350])
+    result = []
     for title, count, lines in groups:
-        heading, explanation = PAGES[title]
-        chunks = [f"*{explanation}*\n"]
-        entries = []
-        for line in "\n".join(lines).split("\n"):
-            if line.startswith("  ↳") and entries:
-                entries[-1] += "\n" + line
-            else:
-                entries.append(line)
-        for line in entries:
-            line = line[:800]
-            if len(chunks[-1]) + len(line) + 1 > limit:
-                chunks.append("")
-            chunks[-1] += "\n" + line
-        for number, text in enumerate(chunks):
-            more = " (continued)" if number else ""
-            boxes.append((f"{heading} · {count}{more}", text))
-    return boxes
+        heading, hint = PAGES[title]
+        for start in range(0, len(lines), per_page):
+            text = "\n".join(lines[start:start + per_page])
+            result.append((f"{heading} ({count})", f"*{hint}*\n\n{text}"))
+    return result
+
+
+def summary(boxes: list) -> str:
+    return "\n".join(dict.fromkeys(heading for heading, _ in boxes))
 
 
 def setup(bot, *, post_to_sheet, staff_id, mod_id):
@@ -274,6 +256,30 @@ def setup(bot, *, post_to_sheet, staff_id, mod_id):
             if len(page) < 1000:
                 return members
             after = max(int(m["user"]["id"]) for m in page)
+
+    class Pager(discord.ui.View):
+        def __init__(self, embeds: list):
+            super().__init__(timeout=600)
+            self.embeds, self.index, self.message = embeds, 0, None
+
+        async def show(self, interaction: discord.Interaction, step: int):
+            self.index = (self.index + step) % len(self.embeds)
+            await interaction.response.edit_message(embed=self.embeds[self.index])
+
+        @discord.ui.button(label="◀", style=discord.ButtonStyle.secondary)
+        async def back(self, interaction: discord.Interaction, button: discord.ui.Button):
+            await self.show(interaction, -1)
+
+        @discord.ui.button(label="▶", style=discord.ButtonStyle.secondary)
+        async def next(self, interaction: discord.Interaction, button: discord.ui.Button):
+            await self.show(interaction, 1)
+
+        async def on_timeout(self):
+            if self.message:
+                try:
+                    await self.message.edit(view=None)
+                except discord.HTTPException:
+                    pass
 
     @bot.tree.command(name="orbatcheck", description="Compare the orbat with Discord roles")
     @app_commands.guild_only()
@@ -310,18 +316,13 @@ def setup(bot, *, post_to_sheet, staff_id, mod_id):
         boxes = pages(report)
         if not boxes:
             await interaction.followup.send(embed=discord.Embed(
-                title="✅ Orbat check", description="The orbat matches Discord.", colour=GARNET))
+                title="✅ Orbat check", description="All good.", colour=GARNET))
             return
-        summary = "\n".join(
-            f"{heading}" for heading, _ in boxes if not heading.endswith("(continued)"))
-        boxes.insert(0, ("📋 Orbat check: summary", summary))
-        # Discord allows 10 boxes and 6000 characters in one message.
-        batch, size = [], 0
-        for heading, text in boxes:
-            length = len(heading) + len(text)
-            if batch and (len(batch) == 10 or size + length > 5800):
-                await interaction.followup.send(embeds=batch)
-                batch, size = [], 0
-            batch.append(discord.Embed(title=heading, description=text, colour=GARNET))
-            size += length
-        await interaction.followup.send(embeds=batch)
+        boxes.insert(0, ("📋 Orbat check", summary(boxes)))
+        embeds = []
+        for number, (heading, text) in enumerate(boxes, 1):
+            embed = discord.Embed(title=heading, description=text, colour=GARNET)
+            embed.set_footer(text=f"Page {number}/{len(boxes)}")
+            embeds.append(embed)
+        view = Pager(embeds)
+        view.message = await interaction.followup.send(embed=embeds[0], view=view, wait=True)
