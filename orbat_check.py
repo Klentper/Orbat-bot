@@ -51,10 +51,14 @@ RANK_LEVELS = {
 # Owners only need to be in an Ownership section. Nothing else is checked for them.
 OWNER_IDS = {992754375611142165, 1034938260834750565}
 
-# A section called just "Managers" accepts that tab's manager role or Head Manager.
-MANAGER_ROLES = {
-    "Servicers": "servicermanager", "Promoters": "promotermanager", "Moderators": "headofmod",
+# Manager roles are handled by hand, so the check never asks for them or flags them.
+MANAGER_IDS = {
+    SECTION_ROLE_IDS[n]
+    for n in ("headmanager", "servicermanager", "promotermanager", "headofmod")
 }
+NORMAL_RANK_IDS = RANK_IDS - MANAGER_IDS
+# Which kind of rank goes with each general staff role.
+STAFF_TEAMS = {1565995330821038181: "servicer", 1575520786561761462: "promoter"}
 
 EMPTY_NAMES = {"", "n/a", "na", "-", "vacant", "tba"}
 
@@ -64,8 +68,13 @@ def simple(name: str) -> str:
     return re.sub(r"[^a-z0-9]", "", name.lower()).removesuffix("s")
 
 
-def compare(rows: list, members: list, roles: dict, staff_id: int, mod_id: int) -> list:
-    """rows come from the sheet, members from Discord, roles maps role ID to name."""
+def compare(rows: list, members: list, roles: dict, staff_id: int, mod_id: int,
+            anywhere: list = ()) -> list:
+    """rows come from the sheet, members from Discord, roles maps role ID to name.
+
+    anywhere holds every cell on the orbat tabs, so someone written outside the
+    normal tables is not reported as missing.
+    """
     people = {int(m["user"]["id"]): m for m in members if not m["user"].get("bot")}
     held = {uid: {int(r) for r in m["roles"]} for uid, m in people.items()}
 
@@ -75,7 +84,12 @@ def compare(rows: list, members: list, roles: dict, staff_id: int, mod_id: int) 
 
     places: dict[int, list] = {}  # Discord ID -> sections they are listed in
     section_of: dict[int, list] = {}  # role ID -> sections on the sheet that use it
-    row_ids: dict[str, str] = {}  # username on the sheet -> ID on that row
+    by_username = {
+        m["user"]["username"].lower(): uid
+        for uid, m in people.items() if m["user"].get("username")
+    }
+    cells = {str(cell).strip().lower().lstrip("@") for cell in anywhere}
+    cell_ids = {int(n) for cell in cells for n in re.findall(r"\d{17,20}", cell)}
     owners_listed = set()
     listed = set()
     no_id, gone, wrong_rank = [], [], []
@@ -91,11 +105,16 @@ def compare(rows: list, members: list, roles: dict, staff_id: int, mod_id: int) 
         digits = re.sub(r"\D", "", row["discord_id"])
         where = f"{row['tab']} / {row['section'] or 'no section'}"
         uid = int(digits) if digits else None
-        if username:
-            row_ids[username.lower().lstrip("@")] = digits
+        match = by_username.get(username.lower().lstrip("@"))
+        if match and uid not in people:
+            # The username is right but the ID is missing or wrong: still them.
+            if match not in OWNER_IDS:
+                problem = f"wrong ID `{uid}`" if uid else "no ID"
+                no_id.append(f"{who(match)} {problem} ({where})")
+            uid = match
         if uid is None:
             if username.lower() not in EMPTY_NAMES:
-                no_id.append(f"{username} ({where})")
+                no_id.append(f"`{username}` no ID ({where})")
             continue
         if uid in OWNER_IDS:
             if "ownership" in simple(row["section"]):
@@ -116,11 +135,12 @@ def compare(rows: list, members: list, roles: dict, staff_id: int, mod_id: int) 
             rank = (row["tab"], 99)  # a manager section covers its whole tab
         if rank is not None:
             highest[uid, rank[0]] = max(highest.get((uid, rank[0]), -1), rank[1])
-        if section == "manager" and row["tab"] in MANAGER_ROLES:
-            names = (MANAGER_ROLES[row["tab"]], "headmanager")
-            wanted_ids = [SECTION_ROLE_IDS[n] for n in names]
-        else:
-            wanted_ids = [SECTION_ROLE_IDS.get(section)]
+        if uid not in people:
+            gone.append(f"{who(uid)} ({where})")
+            continue
+        if "manager" in section or SECTION_ROLE_IDS.get(section) in MANAGER_IDS:
+            continue  # manager sections need no role check
+        wanted_ids = [SECTION_ROLE_IDS.get(section)]
         wanted_ids = [rid for rid in wanted_ids if rid in roles]
         if not wanted_ids and section in by_name:
             wanted_ids = [by_name[section]]
@@ -130,9 +150,6 @@ def compare(rows: list, members: list, roles: dict, staff_id: int, mod_id: int) 
             in_section.setdefault(rid, set()).add(uid)
             if where not in section_of.setdefault(rid, []):
                 section_of[rid].append(where)
-        if uid not in people:
-            gone.append(f"{who(uid)} ({where})")
-            continue
         if wanted_ids and not held[uid] & set(wanted_ids):
             needed = " or ".join(f"**{roles[rid]}**" for rid in wanted_ids)
             wrong_rank.append(f"{who(uid)} needs {needed} ({where})")
@@ -143,20 +160,18 @@ def compare(rows: list, members: list, roles: dict, staff_id: int, mod_id: int) 
             return " or ".join(section_of[rid])
         if rid in RANK_LEVELS:
             return f"the {RANK_LEVELS[rid][0]} tab"
-        return "a Managers section"
+        return "the orbat"
 
-    ranked = {uid for uid, have in held.items() if have & RANK_IDS}
+    ranked = {uid for uid, have in held.items() if have & NORMAL_RANK_IDS}
     not_listed = []
     for uid in sorted(ranked - listed - OWNER_IDS):
         username = people[uid]["user"].get("username", "").lower()
-        hint = ""
-        if username in row_ids:
-            sheet_id = row_ids[username] or "no ID"
-            hint = f" (row has wrong ID `{sheet_id}`)"
+        if uid in cell_ids or (username and username in cells):
+            continue  # written on the orbat, just not in a normal table
         ranks = "; ".join(
             f"**{roles[rid]}** → {belongs(rid)}"
-            for rid in sorted(held[uid] & RANK_IDS, key=str) if rid in roles)
-        not_listed.append(f"{who(uid)} {ranks}{hint}")
+            for rid in sorted(held[uid] & NORMAL_RANK_IDS, key=str) if rid in roles)
+        not_listed.append(f"{who(uid)} {ranks}")
     owners_missing = [who(uid) for uid in sorted((OWNER_IDS & people.keys()) - owners_listed)]
 
     def covered(uid: int, role_id: int) -> bool:
@@ -176,7 +191,9 @@ def compare(rows: list, members: list, roles: dict, staff_id: int, mod_id: int) 
 
     def staff_roles(uid: int) -> str:
         names = [roles[r] for r in sorted(held[uid] & any_staff) if r in roles]
-        return f" has {', '.join(f'**{n}**' for n in names)}"
+        teams = [team for rid, team in STAFF_TEAMS.items() if rid in held[uid]]
+        needs = f", needs a {' or '.join(teams)} rank" if teams else ""
+        return f" has {', '.join(f'**{n}**' for n in names)}{needs}"
 
     no_rank = [who(uid) + staff_roles(uid) for uid, have in held.items()
                if have & any_staff and not have & RANK_IDS
@@ -198,7 +215,7 @@ def compare(rows: list, members: list, roles: dict, staff_id: int, mod_id: int) 
         ("Have a rank role for another section", extra_role),
         ("Staff without any rank role", no_rank),
         ("Strikes don't match", wrong_strikes),
-        ("Rows with no Discord ID", no_id),
+        ("Missing or wrong ID on the sheet", no_id),
         ("Ranks not checked (no role with this name)", sorted(unmatched)),
     ):
         if entries:
@@ -218,7 +235,7 @@ PAGES = {
     "Have a rank role for another section": ("🔀 Extra role", "Remove the role or add them there."),
     "Staff without any rank role": ("❔ No rank", "Give a rank role."),
     "Strikes don't match": ("⚠️ Strikes", "Fix the role or the sheet."),
-    "Rows with no Discord ID": ("🆔 No ID on sheet", "Add their ID."),
+    "Missing or wrong ID on the sheet": ("🆔 ID on sheet", "Fix their ID."),
     "Ranks not checked (no role with this name)": ("🔧 Not checked", "Tell the dev which role."),
     "Trial ends": ("⏳ Trials", "Promote, extend or remove once ended."),
     "LOA ends": ("🌴 LOAs", "When each LOA ends."),
@@ -381,7 +398,8 @@ def setup(bot, *, post_to_sheet, staff_id, mod_id):
             return
 
         roles = {r.id: r.name for r in interaction.guild.roles if not r.is_default()}
-        report = compare(data["rows"], members, roles, staff_id, mod_id)
+        report = compare(data["rows"], members, roles, staff_id, mod_id,
+                         data.get("cells", []))
         boxes = pages(report)
         if not boxes:
             await interaction.followup.send(embed=discord.Embed(

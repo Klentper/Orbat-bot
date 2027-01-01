@@ -281,6 +281,11 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_approve_over_14_days,
                     "reason": request["reason"],
                     "tab": request["tab"],
                 })
+                if isinstance(data, dict) and data.get("error") == "member_not_found":
+                    await tell(
+                        "They aren't on that tab of the orbat, so nothing was logged. "
+                        "Add them with `/adduser` and approve again, or deny this.")
+                    return
                 if not (status == 200 and isinstance(data, dict) and data.get("ok")):
                     await tell(
                         f"Sheet update failed (status `{status}`): `{str(data)[:300]}`\n"
@@ -293,7 +298,9 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_approve_over_14_days,
                     save_state(state)
                 await self.finish(interaction, key, approved=True)
                 if extension:
-                    role_ok = not await sync_roles()
+                    # Only this person's problems matter here.
+                    tag = f"<@{request['user_id']}>"
+                    role_ok = not any(tag in p for p in await sync_roles())
                 else:
                     role_ok = await record_loa(
                         interaction.guild_id, int(request["user_id"]),

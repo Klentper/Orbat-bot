@@ -10,7 +10,7 @@ from pathlib import Path
 import discord
 from discord import app_commands
 
-from orbat_check import SECTION_ROLE_IDS, TRACKS
+from orbat_check import NORMAL_RANK_IDS, SECTION_ROLE_IDS, TRACKS, simple
 
 # Roles the bot took, per person and tab, so /revert can give them back.
 REMOVED_FILE = Path(__file__).with_name("removed_roles.json")
@@ -31,10 +31,12 @@ def save_removed(data: dict) -> None:
 
 # Removed along with that tab, besides its rank roles.
 SERVICER_STAFF_ID = 1565995330821038181
+SUPPORT_STAFF_ID = 1575520786561761462
 # Removed only when someone is no longer on any tab, besides the Staff role.
-GENERAL_ROLE_IDS = {1575520786561761462, SECTION_ROLE_IDS["headmanager"]}  # Support Staff, Head Manager
+GENERAL_ROLE_IDS = {SUPPORT_STAFF_ID, SECTION_ROLE_IDS["headmanager"]}
 
 TABS = ("Servicers", "Promoters", "Moderators")
+BLACKLIST_IDS = {"Staff": 1560591916654006403, "Mod": 1567191725095788794}
 
 
 def parse_user_id(text: str) -> int | None:
@@ -59,6 +61,27 @@ def roles_to_remove(removed: set, remaining: set, staff_id: int, mod_id: int) ->
     if removed and not remaining:
         found |= GENERAL_ROLE_IDS | {staff_id}
     return found
+
+
+def roles_to_give(tab: str, section: str, roles: dict, staff_id: int, mod_id: int) -> list:
+    """Role IDs for a new row. Empty for manager and ownership sections.
+
+    roles maps role ID to name, to find a rank role that has no saved ID.
+    """
+    name = simple(section)
+    if "manager" in name or "headof" in name or "headmod" in name or "ownership" in name:
+        return []  # management roles are given by hand
+    rank = SECTION_ROLE_IDS.get(name)
+    if rank is None:
+        rank = next((rid for rid, n in roles.items() if simple(n) == name), None)
+        if rank not in NORMAL_RANK_IDS:
+            rank = None  # never hand out an unknown role just because names match
+    general = {
+        "Servicers": [staff_id, SERVICER_STAFF_ID],
+        "Promoters": [staff_id, SUPPORT_STAFF_ID],
+        "Moderators": [mod_id],
+    }[tab]
+    return ([rank] if rank else []) + general
 
 
 def setup(bot, *, post_to_sheet, has_allowed_role, can_change_tab, parse_date,
@@ -94,7 +117,7 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_change_tab, parse_date,
             for n in names if current.lower() in n.lower()
         ][:25]
 
-    @bot.tree.command(name="adduser", description="Add a staff member to the roster")
+    @bot.tree.command(name="adduser", description="Add a staff member to the roster and give their roles")
     @app_commands.guild_only()
     @app_commands.describe(
         member="Who to add (fills in username and Discord ID)",
@@ -155,8 +178,11 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_change_tab, parse_date,
             "issuer": str(interaction.user),
         })
         if succeeded(code, data) and "section" in data:
+            text = f"Added {member.mention} to **{tab.value}**, {data['section']}."
+            text += await give_roles(
+                interaction.guild, member, tab.value, data["section"], interaction.user)
             await interaction.followup.send(
-                f"Added {member.mention} to **{tab.value}**, {data['section']}.",
+                text,
                 allowed_mentions=discord.AllowedMentions.none())
         elif succeeded(code, data):
             await interaction.followup.send(NOT_UPDATED)
@@ -164,6 +190,37 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_change_tab, parse_date,
             error = data.get("error") if isinstance(data, dict) else None
             await interaction.followup.send(ERRORS.get(
                 error, f"Couldn't add them (status `{code}`). Check the sheet before retrying."))
+
+    async def give_roles(guild, member, tab: str, section: str, issuer) -> str:
+        """Give the roles for a new row and describe what happened."""
+        held = {r.id for r in member.roles}
+        for kind, role_id in BLACKLIST_IDS.items():
+            if role_id in held and (kind == "Staff" or tab == "Moderators"):
+                return f"\n⚠️ They have the **{kind} blacklist** role, so no roles were given."
+        names = {r.id: r.name for r in guild.roles if not r.is_default()}
+        wanted = roles_to_give(tab, section, names, staff_id, mod_id)
+        if not wanted:
+            return "\nNo roles given: management roles are added by hand."
+        given, failed = [], []
+        for role_id in wanted:
+            role = guild.get_role(role_id)
+            if role is None:
+                failed.append(f"a missing role (`{role_id}`)")
+            elif role_id not in held:
+                try:
+                    await member.add_roles(role, reason=f"Added to the roster by {issuer}")
+                    given.append(role.name)
+                except discord.HTTPException:
+                    failed.append(role.name)
+        text = f"\nRoles given: {', '.join(given) or 'none, they already had them'}."
+        if not given and failed:
+            text = ""
+        if not NORMAL_RANK_IDS & set(wanted):
+            text += f"\n⚠️ I found no rank role for **{section}**, so add that one by hand."
+        if failed:
+            text += (f"\n⚠️ I couldn't add: {', '.join(failed)}. "
+                     "My role needs Manage Roles and must be above them.")
+        return text
 
     async def held_roles(guild, user_id: int, role_ids: set):
         """The member and which of these roles they have. (None, []) if they left."""

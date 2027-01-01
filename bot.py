@@ -13,6 +13,7 @@ import loa_requests
 import orbat_check
 import punish_commands
 import roster_commands
+import trial_pings
 
 load_dotenv()
 
@@ -94,6 +95,16 @@ def short(value) -> str:
     return text if len(text) <= 300 else text[:300] + "…"
 
 
+def sheet_error(status, data) -> str:
+    """A readable reason why the sheet refused a change."""
+    if isinstance(data, dict) and data.get("error") == "member_not_found":
+        return (
+            "They aren't on that tab of the orbat, so nothing was logged. "
+            "Pick the right tab, or add them with `/adduser` first."
+        )
+    return f"Sheet update failed (status `{status}`): `{short(data)}`"
+
+
 def split_messages(lines: list[str], limit: int = 2000) -> list[str]:
     """Join lines into as few messages as Discord's length limit allows."""
     messages = [""]
@@ -165,7 +176,7 @@ class LoaConfirmView(discord.ui.View):
             await give_loa_role(interaction, self.payload)
         else:
             await interaction.followup.send(
-                f"Sheet update failed (status `{status}`): `{short(data)}`",
+                sheet_error(status, data),
                 ephemeral=True,
             )
         self.stop()
@@ -323,6 +334,13 @@ async def loa(
         )
         return
 
+    if parsed_end < today_date():
+        await interaction.response.send_message(
+            "That LOA is already over. The end date can't be in the past.",
+            ephemeral=True,
+        )
+        return
+
     duration_days = (parsed_end - parsed_start).days + 1
     if duration_days < 3:
         await interaction.response.send_message(
@@ -431,7 +449,7 @@ async def loa(
         await give_loa_role(interaction, payload)
     else:
         await interaction.followup.send(
-            f"Sheet update failed (status `{status}`): `{short(data)}`",
+            sheet_error(status, data),
             ephemeral=True,
         )
 
@@ -534,6 +552,10 @@ async def revert_cmd(interaction: discord.Interaction, case_number: int):
         await interaction.followup.send(
             "Only **Ownership** or the server owner can restore someone to that section."
         )
+        return
+    if case.get("action") == "REVERT" and str(case.get("tab", "")).endswith("(roster)"):
+        await interaction.followup.send(
+            "That restore can't be undone. Use `/removeuser` to remove them again.")
         return
     if case.get("action") in ("STRIKE", "BLACKLIST", "ADD_USER"):
         await interaction.followup.send(
@@ -665,6 +687,15 @@ punish_commands.setup(
     parse_date=parse_date,
     staff_id=STAFF_ROLE_ID,
     mod_id=MOD_TEAM_ROLE_ID,
+)
+
+trial_pings.setup(
+    bot,
+    post_to_sheet=post_to_sheet,
+    split_messages=split_messages,
+    parse_date=parse_date,
+    timezone=TIMEZONE,
+    role_id=ROLE_IDS["management"],
 )
 
 bot.run(DISCORD_TOKEN)
