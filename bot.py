@@ -9,6 +9,7 @@ from discord.ext import commands
 import requests
 import info_command
 import loa_requests
+import orbat_check
 import roster_commands
 
 load_dotenv()
@@ -602,6 +603,15 @@ roster_commands.setup(
     start_date_choices=start_date_choices,
     clear_loa=clear_loa,
     is_ownership=is_ownership,
+)
+
+orbat_check.setup(
+    bot,
+    post_to_sheet=post_to_sheet,
+    has_allowed_role=has_allowed_role,
+    split_messages=split_messages,
+    staff_id=STAFF_ROLE_ID,
+    mod_id=MOD_TEAM_ROLE_ID,
 )
 
 bot.run(DISCORD_TOKEN)
