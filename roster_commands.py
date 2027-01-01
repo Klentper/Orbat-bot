@@ -50,7 +50,19 @@ ERRORS = {
     "section_not_found": "That tab has no section with that name.",
     "section_has_no_row_to_copy": "That section has no row to copy. Add one by hand first.",
     "tab_not_found": "That tab wasn't found.",
+    "blacklisted": "That person is blacklisted, so they weren't added.",
 }
+
+
+def without_blacklisted(member, role_ids, mod_id: int) -> list:
+    """Drop roles a blacklisted person must not get back."""
+    held = {r.id for r in member.roles}
+    if BLACKLIST_IDS["Staff"] in held:
+        return []
+    if BLACKLIST_IDS["Mod"] in held:
+        banned = {SECTION_ROLE_IDS[name] for name in TRACKS["Moderators"]} | {mod_id}
+        return [r for r in role_ids if r not in banned]
+    return list(role_ids)
 
 
 def roles_to_remove(removed: set, remaining: set, staff_id: int, mod_id: int) -> set:
@@ -332,6 +344,9 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_change_tab, parse_date,
             return "They're not in the server, so no roles were given back.", []
         except discord.HTTPException:
             return "I couldn't reach them, so give the roles back by hand.", []
+        allowed = without_blacklisted(member, role_ids, mod_id)
+        blocked = len(allowed) < len(role_ids)
+        role_ids = allowed
         given, given_ids, failed = [], [], []
         for role_id in role_ids:
             role = guild.get_role(role_id)
@@ -349,6 +364,8 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_change_tab, parse_date,
         text = f"Roles given back: {', '.join(given) or 'none'}."
         if failed:
             text += f" I couldn't add: {', '.join(failed)}."
+        if blocked:
+            text += "\n⚠️ They're blacklisted, so some roles were not given back."
         return text, given_ids
 
     async def strip_roles(guild, user_id: int, role_ids: set, issuer, tabs: list) -> tuple[str, list]:
@@ -535,4 +552,6 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_change_tab, parse_date,
         return True, text.replace("Roles put back.", "Roles taken off.")
 
     command_log.handlers["add_user"] = reverse_add
+    command_log.filters.append(
+        lambda member, role_ids: without_blacklisted(member, role_ids, mod_id))
     return restore_roles
