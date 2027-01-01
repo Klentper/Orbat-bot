@@ -12,7 +12,6 @@ import info_command
 import loa_requests
 import orbat_check
 import punish_commands
-import role_warnings
 import roster_commands
 import trial_pings
 
@@ -698,7 +697,5 @@ trial_pings.setup(
     timezone=TIMEZONE,
     role_id=ROLE_IDS["management"],
 )
-
-role_warnings.setup(bot)
 
 bot.run(DISCORD_TOKEN)
