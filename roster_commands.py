@@ -1,12 +1,19 @@
 """/adduser and /removeuser: add or remove rows on the roster sheet."""
 
 import asyncio
+import re
 import time
 
 import discord
 from discord import app_commands
 
 TABS = ("Servicers", "Promoters", "Moderators")
+
+
+def parse_user_id(text: str) -> int | None:
+    """A typed Discord ID, or a pasted mention."""
+    match = re.fullmatch(r"\s*(?:<@!?(\d{15,20})>|(\d{15,20}))\s*", text)
+    return int(match.group(1) or match.group(2)) if match else None
 NOT_UPDATED = "The Apps Script isn't updated for this command yet."
 ERRORS = {
     "already_listed": "That person is already on that tab.",
@@ -148,7 +155,7 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_change_tab, parse_date,
                 "issuer": str(interaction.user),
             })
             if succeeded(code, data) and "removed" in data:
-                text = f"Removed {data['removed']} row(s) for <@{self.user_id}>."
+                text = f"Removed {data['removed']} row(s) for ID `{self.user_id}`."
                 # Keep the LOA role only if they are still listed on another tab.
                 found_code, found = await post_to_sheet(
                     {"type": "find_user", "user_id": str(self.user_id)})
@@ -172,21 +179,27 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_change_tab, parse_date,
     @bot.tree.command(name="removeuser", description="Remove a staff member from the roster")
     @app_commands.guild_only()
     @app_commands.describe(
-        user="Who to remove (paste their ID if they left)",
+        user_id="Their Discord ID (works for people who left or were banned)",
         tab="Only this tab (defaults to every tab they're on)",
     )
     @app_commands.choices(tab=[app_commands.Choice(name=t, value=t) for t in TABS])
     async def removeuser(
         interaction: discord.Interaction,
-        user: discord.User,
+        user_id: str,
         tab: app_commands.Choice[str] | None = None,
     ):
         if not has_allowed_role(interaction.user):
             await interaction.response.send_message(
                 "You don't have permission to use this command.", ephemeral=True)
             return
+        target_id = parse_user_id(user_id)
+        if target_id is None:
+            await interaction.response.send_message(
+                "That isn't a Discord ID. It's a long number, for example `123456789012345678`.",
+                ephemeral=True)
+            return
         await interaction.response.defer()
-        code, data = await post_to_sheet({"type": "find_user", "user_id": str(user.id)})
+        code, data = await post_to_sheet({"type": "find_user", "user_id": str(target_id)})
         if not succeeded(code, data):
             await interaction.followup.send(f"Couldn't read the sheet (status `{code}`).")
             return
@@ -217,6 +230,6 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_change_tab, parse_date,
             )[:4000],
             colour=0x73121F,
         )
-        embed.add_field(name="Discord", value=user.mention)
+        embed.add_field(name="Discord", value=f"<@{target_id}>\nID `{target_id}`")
         await interaction.followup.send(
-            embed=embed, view=ConfirmRemove(interaction.user.id, user.id, tabs))
+            embed=embed, view=ConfirmRemove(interaction.user.id, target_id, tabs))
