@@ -186,7 +186,7 @@ def setup(bot, *, post_to_sheet, has_allowed_role, is_ownership, can_mod_blackli
                 return False
             return True
 
-        @discord.ui.button(label="Blacklist", style=discord.ButtonStyle.danger)
+        @discord.ui.button(label="Yes, blacklist", style=discord.ButtonStyle.danger)
         async def confirm(self, interaction: discord.Interaction, button: discord.ui.Button):
             if self.used:
                 return
@@ -304,12 +304,12 @@ def setup(bot, *, post_to_sheet, has_allowed_role, is_ownership, can_mod_blackli
             return
         strip = blacklist_strips(type.value, staff_id, mod_id)
         roles = [r.mention for r in member.roles if r.id in strip] if member else []
-        embed = discord.Embed(title=f"{type.value} blacklist?", colour=GARNET)
+        embed = discord.Embed(title=f"⚠️ Are you sure? {type.value} blacklist", colour=GARNET)
         embed.add_field(name="User", value=f"<@{target_id}>\n`{user.name}`\nID `{target_id}`")
         embed.add_field(name="Length", value=f"{days} day(s)" if days else "Permanent")
         embed.add_field(name="Reason", value=discord.utils.escape_markdown(reason), inline=False)
         embed.add_field(
-            name="Roles to remove",
+            name="Roles that will be removed",
             value=(", ".join(roles) or "None")[:1024] if member else "Not in the server",
             inline=False)
         await interaction.followup.send(embed=embed, view=ConfirmBlacklist(

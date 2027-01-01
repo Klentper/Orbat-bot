@@ -167,7 +167,7 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_change_tab, parse_date,
                 "Invalid date. Use `DD/MM/YYYY`.", ephemeral=True)
             return
         await interaction.response.defer()
-        code, data = await post_to_sheet({
+        payload = {
             "type": "add_user",
             "tab": tab.value,
             "section": section,
@@ -179,27 +179,93 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_change_tab, parse_date,
             "vouches": vouches,
             "notes": notes,
             "issuer": str(interaction.user),
-        })
-        if succeeded(code, data) and "section" in data:
-            text = f"Added {member.mention} to **{tab.value}**, {data['section']}."
-            text += await give_roles(
-                interaction.guild, member, tab.value, data["section"], interaction.user)
+        }
+        # Ask first if this will hand out roles.
+        coming = new_roles(interaction.guild, member, tab.value, section)
+        if not coming:
             await interaction.followup.send(
-                text,
+                await add_row(interaction, member, payload),
                 allowed_mentions=discord.AllowedMentions.none())
-        elif succeeded(code, data):
-            await interaction.followup.send(NOT_UPDATED)
-        else:
-            error = data.get("error") if isinstance(data, dict) else None
-            await interaction.followup.send(ERRORS.get(
-                error, f"Couldn't add them (status `{code}`). Check the sheet before retrying."))
+            return
+        embed = discord.Embed(
+            title="⚠️ Are you sure?",
+            description=f"Add {member.mention} to **{tab.value}**, {section}.",
+            colour=0x73121F,
+        )
+        embed.add_field(
+            name="Roles they will get",
+            value=", ".join(f"<@&{role_id}>" for role_id in coming), inline=False)
+        await interaction.followup.send(
+            embed=embed, view=ConfirmAdd(interaction.user.id, member, payload))
+
+    def new_roles(guild, member, tab: str, section: str) -> list:
+        """Role IDs /adduser would add to this person."""
+        held = {r.id for r in member.roles}
+        if blacklisted(held, tab):
+            return []
+        names = {r.id: r.name for r in guild.roles if not r.is_default()}
+        return [
+            role_id for role_id in roles_to_give(tab, section, names, staff_id, mod_id)
+            if role_id not in held and role_id in names
+        ]
+
+    def blacklisted(held: set, tab: str):
+        """The blacklist that stops roles being given, if any."""
+        for kind, role_id in BLACKLIST_IDS.items():
+            if role_id in held and (kind == "Staff" or tab == "Moderators"):
+                return kind
+        return None
+
+    async def add_row(interaction, member, payload: dict) -> str:
+        """Write the row, give the roles and describe what happened."""
+        code, data = await post_to_sheet(payload)
+        if succeeded(code, data) and "section" in data:
+            text = f"Added {member.mention} to **{payload['tab']}**, {data['section']}."
+            return text + await give_roles(
+                interaction.guild, member, payload["tab"], data["section"], interaction.user)
+        if succeeded(code, data):
+            return NOT_UPDATED
+        error = data.get("error") if isinstance(data, dict) else None
+        return ERRORS.get(
+            error, f"Couldn't add them (status `{code}`). Check the sheet before retrying.")
+
+    class ConfirmAdd(discord.ui.View):
+        def __init__(self, issuer_id: int, member, payload: dict):
+            super().__init__(timeout=60)
+            self.issuer_id, self.member, self.payload = issuer_id, member, payload
+            self.used = False
+
+        async def interaction_check(self, interaction: discord.Interaction) -> bool:
+            if interaction.user.id != self.issuer_id:
+                await interaction.response.send_message(
+                    "Only the person who ran the command can answer.", ephemeral=True)
+                return False
+            return True
+
+        @discord.ui.button(label="Yes, add them", style=discord.ButtonStyle.success)
+        async def confirm(self, interaction: discord.Interaction, button: discord.ui.Button):
+            if self.used:
+                return
+            self.used = True
+            self.stop()
+            await interaction.response.edit_message(content="Adding…", view=None)
+            await interaction.edit_original_response(
+                content=await add_row(interaction, self.member, self.payload),
+                embed=None, allowed_mentions=discord.AllowedMentions.none())
+
+        @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
+        async def cancel(self, interaction: discord.Interaction, button: discord.ui.Button):
+            self.used = True
+            self.stop()
+            await interaction.response.edit_message(
+                content="Cancelled. Nothing was added.", embed=None, view=None)
 
     async def give_roles(guild, member, tab: str, section: str, issuer) -> str:
         """Give the roles for a new row and describe what happened."""
         held = {r.id for r in member.roles}
-        for kind, role_id in BLACKLIST_IDS.items():
-            if role_id in held and (kind == "Staff" or tab == "Moderators"):
-                return f"\n⚠️ They have the **{kind} blacklist** role, so no roles were given."
+        kind = blacklisted(held, tab)
+        if kind:
+            return f"\n⚠️ They have the **{kind} blacklist** role, so no roles were given."
         names = {r.id: r.name for r in guild.roles if not r.is_default()}
         wanted = roles_to_give(tab, section, names, staff_id, mod_id)
         if not wanted:
@@ -306,7 +372,7 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_change_tab, parse_date,
                 return False
             return True
 
-        @discord.ui.button(label="Remove", style=discord.ButtonStyle.danger)
+        @discord.ui.button(label="Yes, remove", style=discord.ButtonStyle.danger)
         async def confirm(self, interaction: discord.Interaction, button: discord.ui.Button):
             if self.used:
                 return
@@ -396,7 +462,7 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_change_tab, parse_date,
                 "can remove them there. Pick another tab with the `tab` option.")
             return
         embed = discord.Embed(
-            title="Remove from the roster?",
+            title="⚠️ Are you sure you want to remove them?",
             description="\n".join(
                 f"• **{r['tab']}**, {r['section'] or 'no section'}: {r['username']}"
                 for r in rows
@@ -415,7 +481,7 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_change_tab, parse_date,
                 listed = "None, they're not in the server"
         except discord.HTTPException:
             listed = "Couldn't check"
-        embed.add_field(name="Roles to remove", value=listed[:1024], inline=False)
+        embed.add_field(name="Roles that will be removed", value=listed[:1024], inline=False)
         await interaction.followup.send(
             embed=embed, view=ConfirmRemove(interaction.user.id, target_id, tabs))
 
