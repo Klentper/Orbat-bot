@@ -11,6 +11,7 @@ import end_dates
 import info_command
 import loa_requests
 import orbat_check
+import punish_commands
 import roster_commands
 
 load_dotenv()
@@ -639,6 +640,27 @@ end_dates.setup(
     staff_role_ids={STAFF_ROLE_ID, MOD_TEAM_ROLE_ID},
     parse_date=parse_date,
     today_date=today_date,
+)
+
+def can_mod_blacklist(user: discord.abc.User) -> bool:
+    """Everyone who has management commands except the Management role itself."""
+    if not isinstance(user, discord.Member):
+        return False
+    senior = {ROLE_IDS["ownership"], ROLE_IDS["server_manager"], ROLE_IDS["head_of_mod"]}
+    return user.guild.owner_id == user.id or any(r.id in senior for r in user.roles)
+
+
+punish_commands.setup(
+    bot,
+    post_to_sheet=post_to_sheet,
+    has_allowed_role=has_allowed_role,
+    is_ownership=is_ownership,
+    can_mod_blacklist=can_mod_blacklist,
+    clear_loa=clear_loa,
+    timezone=TIMEZONE,
+    parse_date=parse_date,
+    staff_id=STAFF_ROLE_ID,
+    mod_id=MOD_TEAM_ROLE_ID,
 )
 
 bot.run(DISCORD_TOKEN)
