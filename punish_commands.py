@@ -11,6 +11,7 @@ import discord
 from discord import app_commands
 from discord.ext import tasks
 
+from confirm import Confirm, sure_embed
 from orbat_check import SECTION_ROLE_IDS, STRIKE_IDS, TRACKS
 from roster_commands import BLACKLIST_IDS, SERVICER_STAFF_ID, parse_user_id
 
@@ -148,6 +149,29 @@ def setup(bot, *, post_to_sheet, has_allowed_role, is_ownership, can_mod_blackli
             await interaction.response.send_message(problem, ephemeral=True)
             return
         await interaction.response.defer()
+        status, data = await post_to_sheet({"type": "strikes"})
+        if not (succeeded(status, data) and "counts" in data):
+            await interaction.followup.send(
+                f"Couldn't read the Strikes tab (status `{status}`), so nothing was done.")
+            return
+        count = data["counts"].get(member.name.lower(), 0) + 1
+        wanted = STRIKE_IDS[min(count, 3)]
+        held = {r.id for r in member.roles}
+        embed = sure_embed(
+            f"Give {member.mention} strike **{count}**?\nReason: "
+            f"{discord.utils.escape_markdown(reason)}",
+            Roles_added="" if wanted in held else f"<@&{wanted}>",
+            Roles_removed=", ".join(
+                f"<@&{r}>" for r in STRIKE_IDS.values() if r in held and r != wanted),
+        )
+
+        async def go(press):
+            await give_strike(press, member, reason)
+
+        await interaction.followup.send(
+            embed=embed, view=Confirm(interaction.user.id, "Yes, strike", go))
+
+    async def give_strike(interaction, member, reason: str):
         status, data = await post_to_sheet({
             "type": "strike", "user_id": str(member.id), "username": member.name,
             "reason": reason, "issuer": str(interaction.user),

@@ -7,6 +7,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 import requests
+from confirm import Confirm, sure_embed
 import end_dates
 import info_command
 import loa_requests
@@ -570,6 +571,30 @@ async def revert_cmd(interaction: discord.Interaction, case_number: int):
         )
         return
 
+    if case.get("action") != "REMOVE_USER":
+        await do_revert(interaction, case_number, case_tab)
+        return
+
+    # Putting someone back can give roles, so ask first.
+    user_id = str(case.get("userId") or "")
+    if user_id:
+        saved = roster_commands.load_removed().get(user_id, {}).get(case_tab, [])
+        roles = ", ".join(f"<@&{role_id}>" for role_id in saved) or "None recorded"
+    else:
+        roles = "Any roles taken when they were removed"
+
+    async def go(press):
+        await do_revert(press, case_number, case_tab)
+
+    await interaction.followup.send(
+        embed=sure_embed(
+            f"Revert **Case #{case_number}** and put **{case.get('target', '?')}** "
+            f"back on **{case_tab}**?",
+            Roles_they_get_back=roles),
+        view=Confirm(interaction.user.id, "Yes, revert", go))
+
+
+async def do_revert(interaction: discord.Interaction, case_number: int, case_tab: str | None):
     payload = {
         "type": "revert",
         "case_number": case_number,
