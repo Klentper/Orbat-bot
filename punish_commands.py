@@ -12,8 +12,7 @@ from discord import app_commands
 from discord.ext import tasks
 
 from orbat_check import SECTION_ROLE_IDS, STRIKE_IDS, TRACKS
-from roster_commands import (
-    BLACKLIST_IDS, SERVICER_STAFF_ID, parse_user_id, role_warning)
+from roster_commands import BLACKLIST_IDS, SERVICER_STAFF_ID, parse_user_id
 
 STATE_FILE = Path(__file__).with_name("punish_state.json")
 GARNET = 0x73121F
@@ -205,7 +204,7 @@ def setup(bot, *, post_to_sheet, has_allowed_role, is_ownership, can_mod_blackli
                     content=f"The blacklist wasn't confirmed (status `{status}`), so no roles "
                     "were changed. Check the Blacklists tab before retrying.", embed=None)
                 return
-            guild, notes, taken = interaction.guild, [], []
+            guild, notes = interaction.guild, []
             role_id = BLACKLIST_IDS[self.kind]
             try:
                 member = await guild.fetch_member(self.user_id)
@@ -221,7 +220,6 @@ def setup(bot, *, post_to_sheet, has_allowed_role, is_ownership, can_mod_blackli
                 for role in [r for r in member.roles if r.id in strip]:
                     try:
                         await member.remove_roles(role, reason=f"{self.kind} blacklist")
-                        taken.append(role.id)
                     except discord.HTTPException:
                         failed.append(role.name)
                 try:
@@ -253,7 +251,7 @@ def setup(bot, *, post_to_sheet, has_allowed_role, is_ownership, can_mod_blackli
                 f"{self.kind} blacklist ({length})", self.reason))
             await interaction.edit_original_response(
                 content="\n".join([f"{self.kind} blacklist recorded for ID `{self.user_id}` "
-                                   f"({length}).", *notes]) + role_warning(removed=taken) + log_problem,
+                                   f"({length}).", *notes]) + log_problem,
                 embed=None)
 
         @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
