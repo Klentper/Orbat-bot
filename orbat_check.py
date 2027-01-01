@@ -134,7 +134,7 @@ def compare(rows: list, members: list, roles: dict, staff_id: int, mod_id: int) 
     return report
 
 
-def setup(bot, *, post_to_sheet, has_allowed_role, split_messages, staff_id, mod_id):
+def setup(bot, *, post_to_sheet, split_messages, staff_id, mod_id):
     async def all_members(guild_id: int) -> list:
         """Ask Discord for every member, 1000 at a time."""
         members, after = [], None
@@ -148,15 +148,11 @@ def setup(bot, *, post_to_sheet, has_allowed_role, split_messages, staff_id, mod
     @bot.tree.command(name="orbatcheck", description="Compare the orbat with Discord roles")
     @app_commands.guild_only()
     async def orbatcheck(interaction: discord.Interaction):
-        if not has_allowed_role(interaction.user):
-            await interaction.response.send_message(
-                "You don't have permission to use this command.", ephemeral=True)
-            return
-        await interaction.response.defer(ephemeral=True)
+        await interaction.response.defer()
 
         async def reply(text):
             await interaction.followup.send(
-                text, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+                text, allowed_mentions=discord.AllowedMentions.none())
 
         status, data = await post_to_sheet({"type": "roster"})
         if not (status == 200 and isinstance(data, dict) and data.get("ok")):
