@@ -56,7 +56,7 @@ def compare(rows: list, members: list, roles: dict, staff_id: int, mod_id: int) 
         user = member["user"]
         name = member.get("nick") or user.get("global_name") or user.get("username") or str(uid)
         name = re.sub(r"([\\*_~`|>])", r"\\\1", name)
-        return f"**{name}** (`{user.get('username') or uid}`)"
+        return f"**{name}** (`{user.get('username') or '?'}`, ID `{uid}`)"
 
     listed, on_mod_tab = set(), set()
     no_id, gone, no_staff, wrong_rank = [], [], [], []
@@ -89,7 +89,7 @@ def compare(rows: list, members: list, roles: dict, staff_id: int, mod_id: int) 
         else:
             in_section.setdefault(role_id, set()).add(uid)
         if uid not in people:
-            gone.append(f"{username or uid} ({where})")
+            gone.append(f"{username or '?'}, ID `{uid}` ({where})")
             continue
         if not held[uid] & {staff_id, mod_id}:
             no_staff.append(f"{who(uid)} ({where})")
