@@ -1,4 +1,7 @@
-"""Pings Management when trials have ended, at most once a day."""
+"""Pings about ended trials, at most once a day in each place.
+
+Moderator trials go to the Head of Mod notes, the rest to the manager announcements.
+"""
 
 import json
 import os
@@ -8,6 +11,8 @@ from pathlib import Path
 
 import discord
 from discord.ext import tasks
+
+from orbat_check import all_members, compare
 
 STATE_FILE = Path(__file__).with_name("trial_pings.json")
 FIRST_HOUR = 10  # Estonian time, so nobody is pinged at night
@@ -44,30 +49,73 @@ def ended_trials(rows: list, today, parse_date) -> dict:
     return ended
 
 
-def setup(bot, *, post_to_sheet, split_messages, parse_date, timezone, role_id):
+def count_mistakes(report: list) -> int:
+    """How many problems /orbatcheck lists. "Not checked" sections aren't mistakes."""
+    total, counting = 0, False
+    for line in report:
+        if line.startswith("**"):
+            counting = not line.startswith("**Ranks not checked")
+        elif counting:
+            total += 1
+    return total
+
+
+def setup(bot, *, post_to_sheet, split_messages, parse_date, timezone, role_id,
+          mod_role_id, staff_id, mod_id):
     channel_id = int(os.environ.get("TRIAL_PING_CHANNEL_ID") or 1560593603192160286)
+    mod_channel_id = int(os.environ.get("MOD_TRIAL_PING_CHANNEL_ID") or 1562518073473241108)
     pinged = load_pinged()
 
-    async def check():
-        now = datetime.now(timezone)
-        today_key = f"pinged on {now.date().isoformat()}"
-        if now.hour < FIRST_HOUR or today_key in pinged:
-            return  # anything new waits for tomorrow
-        status, data = await post_to_sheet({"type": "roster"})
-        if not (status == 200 and isinstance(data, dict) and data.get("ok")):
-            return  # try again next hour
-        ended = ended_trials(data.get("rows", []), now.date(), parse_date)
+    async def orbat_reminder(guild, data: dict) -> str:
+        try:
+            members = await all_members(bot, guild.id)
+            roles = {r.id: r.name for r in guild.roles if not r.is_default()}
+            total = count_mistakes(compare(
+                data["rows"], members, roles, staff_id, mod_id,
+                data.get("cells", []), data.get("strike_list")))
+        except Exception as exc:  # the trial ping matters more than the count
+            print(f"Orbat reminder error: {exc!r}")
+            return "📋 Remember to run `/orbatcheck`."
+        if not total:
+            return "📋 `/orbatcheck` found no mistakes."
+        plural = "" if total == 1 else "s"
+        return f"📋 Run `/orbatcheck`: it found **{total}** mistake{plural}."
+
+    async def ping(now, ended: dict, channel_id: int, role_id: int, day: str, data=None):
+        """One message for the new endings, if this place hasn't had one today."""
+        today_key = f"{day} on {now.date().isoformat()}"
         new = {key: line for key, line in ended.items() if key not in pinged}
-        if not new:
-            return
+        if not new or today_key in pinged:
+            return  # anything new waits for tomorrow
         channel = bot.get_channel(channel_id) or await bot.fetch_channel(channel_id)
         lines = [f"<@&{role_id}> these trials have ended:", *new.values()]
+        if data:
+            lines.append(await orbat_reminder(channel.guild, data))
         for message in split_messages(lines):
             await channel.send(message, allowed_mentions=discord.AllowedMentions(
                 everyone=False, users=False, roles=[discord.Object(role_id)]))
-        pinged.difference_update({k for k in pinged if k.startswith("pinged on ")})
+        pinged.difference_update({k for k in pinged if k.startswith(f"{day} on ")})
         pinged.update(new, [today_key])
         save_pinged(pinged)
+
+    async def check():
+        now = datetime.now(timezone)
+        if now.hour < FIRST_HOUR:
+            return
+        status, data = await post_to_sheet({"type": "roster"})
+        if not (status == 200 and isinstance(data, dict) and data.get("ok")):
+            return  # try again next hour
+        rows = data.get("rows", [])
+        for mods, channel, role, day in (
+            (False, channel_id, role_id, "pinged"),
+            (True, mod_channel_id, mod_role_id, "mods pinged"),
+        ):
+            wanted = [r for r in rows if (r["tab"] == "Moderators") == mods]
+            try:
+                await ping(now, ended_trials(wanted, now.date(), parse_date),
+                           channel, role, day, None if mods else data)
+            except discord.HTTPException as exc:  # one place failing mustn't stop the other
+                print(f"Trial ping error in {channel}: {exc!r}")
 
     @tasks.loop(hours=1)
     async def trial_timer():
