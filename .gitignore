@@ -10,3 +10,5 @@ punish_state.json
 punish_state.tmp
 trial_pings.json
 trial_pings.tmp
+command_log.json
+command_log.tmp

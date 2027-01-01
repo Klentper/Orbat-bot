@@ -7,6 +7,8 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 import requests
+import command_log
+from confirm import Confirm, sure_embed
 import end_dates
 import info_command
 import loa_requests
@@ -173,6 +175,8 @@ class LoaConfirmView(discord.ui.View):
                 f"from `{self.payload['start_date']}` to `{self.payload['end_date']}` "
                 f"(`{self.duration_days}` days) — *{self.payload['reason']}*."
             )
+            await command_log.log_loa(
+                "/loa", interaction.user, self.payload, data, LOA_ROLE_ID)
             await give_loa_role(interaction, self.payload)
         else:
             await interaction.followup.send(
@@ -232,6 +236,8 @@ def can_change_tab(
         return tab is None  # not a moderator, so "All" has no mod entry to change
     return STAFF_ROLE_ID in target_roles  # moderator who is also staff
 
+
+LOA_ROLE_ID = int(os.environ.get("LOA_ROLE_ID") or 1531329652386431056)
 
 ROLE_FAILED = (
     "The LOA role could not be updated. Check that the bot has Manage Roles "
@@ -446,6 +452,7 @@ async def loa(
             f"LOA logged for **{target.display_name}** from `{payload['start_date']}` to `{payload['end_date']}` "
             f"(`{duration_days}` days) — *{payload['reason']}*."
         )
+        await command_log.log_loa("/loa", interaction.user, payload, data, LOA_ROLE_ID)
         await give_loa_role(interaction, payload)
     else:
         await interaction.followup.send(
@@ -570,6 +577,30 @@ async def revert_cmd(interaction: discord.Interaction, case_number: int):
         )
         return
 
+    if case.get("action") != "REMOVE_USER":
+        await do_revert(interaction, case_number, case_tab)
+        return
+
+    # Putting someone back can give roles, so ask first.
+    user_id = str(case.get("userId") or "")
+    if user_id:
+        saved = roster_commands.load_removed().get(user_id, {}).get(case_tab, [])
+        roles = ", ".join(f"<@&{role_id}>" for role_id in saved) or "None recorded"
+    else:
+        roles = "Any roles taken when they were removed"
+
+    async def go(press):
+        await do_revert(press, case_number, case_tab)
+
+    await interaction.followup.send(
+        embed=sure_embed(
+            f"Revert **Case #{case_number}** and put **{case.get('target', '?')}** "
+            f"back on **{case_tab}**?",
+            Roles_they_get_back=roles),
+        view=Confirm(interaction.user.id, "Yes, revert", go))
+
+
+async def do_revert(interaction: discord.Interaction, case_number: int, case_tab: str | None):
     payload = {
         "type": "revert",
         "case_number": case_number,
@@ -591,14 +622,20 @@ async def revert_cmd(interaction: discord.Interaction, case_number: int):
         f"(logged as **Case #{data.get('newCase', 'N/A')}**)."
     )
 
+    given = []
     if data.get("restored") and interaction.guild is not None:
         restored_id = "".join(ch for ch in str(data.get("discordId", "")) if ch.isdigit())
         if restored_id:
-            await interaction.followup.send(await restore_roles(
-                interaction.guild, int(restored_id), case_tab, interaction.user))
+            role_text, given = await restore_roles(
+                interaction.guild, int(restored_id), case_tab, interaction.user)
+            await interaction.followup.send(role_text)
 
     # Make the role match the dates that were just restored on the sheet.
     user_id = "".join(ch for ch in str(data.get("discordId", "")) if ch.isdigit())
+    await command_log.record(
+        "/revert", interaction.user, int(user_id) if user_id else None,
+        {"Case reverted": case_number, "New case": data.get("newCase")},
+        added=given, tabs=[case_tab or "Unknown"])
     if not user_id or interaction.guild_id is None:
         await interaction.followup.send(
             "I couldn't tell whose role to update, so use `/loaend` if needed.",
@@ -696,6 +733,20 @@ trial_pings.setup(
     parse_date=parse_date,
     timezone=TIMEZONE,
     role_id=ROLE_IDS["management"],
+)
+
+command_log.setup(
+    bot,
+    post_to_sheet=post_to_sheet,
+    has_allowed_role=has_allowed_role,
+    is_ownership=is_ownership,
+    can_mod_blacklist=can_mod_blacklist,
+    can_change_tab=can_change_tab,
+    clear_loa=clear_loa,
+    record_loa=record_loa,
+    parse_date=parse_date,
+    today_date=today_date,
+    date_format=DATE_FORMAT,
 )
 
 bot.run(DISCORD_TOKEN)

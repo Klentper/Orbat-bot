@@ -10,6 +10,8 @@ import discord
 from discord import app_commands
 from discord.ext import tasks
 
+import command_log
+
 STATE_FILE = Path(__file__).with_name("loa_state.json")
 GARNET = 0x73121F  # dark red side bar on every LOA request card
 
@@ -265,7 +267,7 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_approve_over_14_days,
                     await tell("A cooldown is now active for this person. Press **Approve** again to break it.")
                     return
 
-                status, data = await post_to_sheet({
+                sheet_payload = {
                     "type": "loa",
                     "user_id": request["user_id"],
                     "username": request["username"],
@@ -280,7 +282,8 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_approve_over_14_days,
                     "cd_broken": cd_active,
                     "reason": request["reason"],
                     "tab": request["tab"],
-                })
+                }
+                status, data = await post_to_sheet(sheet_payload)
                 if isinstance(data, dict) and data.get("error") == "member_not_found":
                     await tell(
                         "They aren't on that tab of the orbat, so nothing was logged. "
@@ -297,6 +300,9 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_approve_over_14_days,
                     entry["end_date"] = request["end_date"]
                     save_state(state)
                 await self.finish(interaction, key, approved=True)
+                await command_log.log_loa(
+                    "LOA extension approved" if extension else "LOA request approved",
+                    interaction.user, sheet_payload, data, role_id)
                 if extension:
                     # Only this person's problems matter here.
                     tag = f"<@{request['user_id']}>"
@@ -537,10 +543,19 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_approve_over_14_days,
         if "ended" not in data:
             await reply("The Apps Script isn't updated for `/loaend` yet, so nothing was changed.")
             return
+        had_role = any(r.id == role_id for r in member.roles)
         sheet = (f"Ended {data['ended']} LOA row(s) on the sheet."
                  if data["ended"] else "No current LOA was found on the sheet.")
-        role = ("The LOA role is removed." if await clear_loa(interaction.guild_id, member.id)
-                else "I couldn't remove the LOA role.")
+        cleared = await clear_loa(interaction.guild_id, member.id)
+        role = "The LOA role is removed." if cleared else "I couldn't remove the LOA role."
+        cases = data.get("cases") or []
+        if data["ended"] or had_role:
+            await command_log.record(
+                "/loaend", interaction.user, member.id,
+                {"Rows ended": data["ended"]},
+                removed=[role_id] if had_role and cleared else [],
+                tabs=data.get("tabs") or [],
+                undo={"type": "cases", "cases": cases} if cases else None)
         await reply(f"{member.mention}: {sheet} {role}")
 
     @tasks.loop(minutes=10)

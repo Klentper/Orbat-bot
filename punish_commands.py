@@ -11,6 +11,8 @@ import discord
 from discord import app_commands
 from discord.ext import tasks
 
+import command_log
+from confirm import Confirm, sure_embed
 from orbat_check import SECTION_ROLE_IDS, STRIKE_IDS, TRACKS
 from roster_commands import BLACKLIST_IDS, SERVICER_STAFF_ID, parse_user_id
 
@@ -148,6 +150,29 @@ def setup(bot, *, post_to_sheet, has_allowed_role, is_ownership, can_mod_blackli
             await interaction.response.send_message(problem, ephemeral=True)
             return
         await interaction.response.defer()
+        status, data = await post_to_sheet({"type": "strikes"})
+        if not (succeeded(status, data) and "counts" in data):
+            await interaction.followup.send(
+                f"Couldn't read the Strikes tab (status `{status}`), so nothing was done.")
+            return
+        count = data["counts"].get(member.name.lower(), 0) + 1
+        wanted = STRIKE_IDS[min(count, 3)]
+        held = {r.id for r in member.roles}
+        embed = sure_embed(
+            f"Give {member.mention} strike **{count}**?\nReason: "
+            f"{discord.utils.escape_markdown(reason)}",
+            Roles_added="" if wanted in held else f"<@&{wanted}>",
+            Roles_removed=", ".join(
+                f"<@&{r}>" for r in STRIKE_IDS.values() if r in held and r != wanted),
+        )
+
+        async def go(press):
+            await give_strike(press, member, reason)
+
+        await interaction.followup.send(
+            embed=embed, view=Confirm(interaction.user.id, "Yes, strike", go))
+
+    async def give_strike(interaction, member, reason: str):
         status, data = await post_to_sheet({
             "type": "strike", "user_id": str(member.id), "username": member.name,
             "reason": reason, "issuer": str(interaction.user),
@@ -158,6 +183,7 @@ def setup(bot, *, post_to_sheet, has_allowed_role, is_ownership, can_mod_blackli
                 f"The strike wasn't confirmed (status `{status}`). Check the Strikes "
                 "tab before retrying, and that the Apps Script is updated.")
             return
+        had = [r.id for r in member.roles if r.id in STRIKE_IDS.values()]
         async with lock:
             state["strikes"][str(member.id)] = {
                 "guild_id": interaction.guild_id, "username": member.name}
@@ -170,6 +196,17 @@ def setup(bot, *, post_to_sheet, has_allowed_role, is_ownership, can_mod_blackli
         text += await post_log(log_text(
             member.id, data.get("rank") or "Not on the orbat",
             f"Strike {data['count']} (ends {data['end']})", reason))
+        wanted = STRIKE_IDS[min(data["count"], 3)]
+        await command_log.record(
+            "/strike", interaction.user, member.id,
+            {"Reason": reason, "Strike number": data["count"],
+             "Length": "7 days", "Ends": data["end"]},
+            added=[wanted] if role_ok and wanted not in had else [],
+            removed=[r for r in had if r != wanted] if role_ok else [],
+            tabs=["Strikes"],
+            undo={"type": "strike", "user_id": member.id, "username": member.name,
+                  "reason": data["reason"], "end": data["end"], "case": data["case"]}
+            if "case" in data else None)
         await interaction.followup.send(text, allowed_mentions=discord.AllowedMentions.none())
 
     class ConfirmBlacklist(discord.ui.View):
@@ -186,7 +223,7 @@ def setup(bot, *, post_to_sheet, has_allowed_role, is_ownership, can_mod_blackli
                 return False
             return True
 
-        @discord.ui.button(label="Blacklist", style=discord.ButtonStyle.danger)
+        @discord.ui.button(label="Yes, blacklist", style=discord.ButtonStyle.danger)
         async def confirm(self, interaction: discord.Interaction, button: discord.ui.Button):
             if self.used:
                 return
@@ -204,8 +241,9 @@ def setup(bot, *, post_to_sheet, has_allowed_role, is_ownership, can_mod_blackli
                     content=f"The blacklist wasn't confirmed (status `{status}`), so no roles "
                     "were changed. Check the Blacklists tab before retrying.", embed=None)
                 return
-            guild, notes = interaction.guild, []
+            guild, notes, taken = interaction.guild, [], []
             role_id = BLACKLIST_IDS[self.kind]
+            added_role = False
             try:
                 member = await guild.fetch_member(self.user_id)
             except discord.NotFound:
@@ -220,11 +258,13 @@ def setup(bot, *, post_to_sheet, has_allowed_role, is_ownership, can_mod_blackli
                 for role in [r for r in member.roles if r.id in strip]:
                     try:
                         await member.remove_roles(role, reason=f"{self.kind} blacklist")
+                        taken.append(role.id)
                     except discord.HTTPException:
                         failed.append(role.name)
                 try:
                     await member.add_roles(guild.get_role(role_id) or discord.Object(role_id),
                                            reason=f"{self.kind} blacklist")
+                    added_role = True
                     async with lock:
                         # A new one replaces any earlier expiry for this role.
                         state["blacklists"] = [
@@ -249,6 +289,19 @@ def setup(bot, *, post_to_sheet, has_allowed_role, is_ownership, can_mod_blackli
             log_problem = await post_log(log_text(
                 self.user_id, data.get("rank") or "Not on the orbat",
                 f"{self.kind} blacklist ({length})", self.reason))
+            await command_log.record(
+                "/blacklist", interaction.user, self.user_id,
+                {"Type": f"{self.kind} blacklist", "Reason": self.reason,
+                 "Length": f"{self.days} days" if self.days else "Permanent",
+                 "Ends": data["end"] if self.days else None},
+                added=[role_id] if added_role else [], removed=taken,
+                tabs=["Blacklists"],
+                undo={"type": "blacklist", "user_id": self.user_id,
+                      "username": self.username, "reason": data["reason"],
+                      "end": data["end"], "case": data["case"], "give": taken,
+                      "take": [role_id] if added_role else []}
+                if "case" in data else None,
+                needs="mod_blacklist" if self.kind == "Mod" else "")
             await interaction.edit_original_response(
                 content="\n".join([f"{self.kind} blacklist recorded for ID `{self.user_id}` "
                                    f"({length}).", *notes]) + log_problem,
@@ -304,13 +357,51 @@ def setup(bot, *, post_to_sheet, has_allowed_role, is_ownership, can_mod_blackli
             return
         strip = blacklist_strips(type.value, staff_id, mod_id)
         roles = [r.mention for r in member.roles if r.id in strip] if member else []
-        embed = discord.Embed(title=f"{type.value} blacklist?", colour=GARNET)
+        embed = discord.Embed(title=f"⚠️ Are you sure? {type.value} blacklist", colour=GARNET)
         embed.add_field(name="User", value=f"<@{target_id}>\n`{user.name}`\nID `{target_id}`")
         embed.add_field(name="Length", value=f"{days} day(s)" if days else "Permanent")
         embed.add_field(name="Reason", value=discord.utils.escape_markdown(reason), inline=False)
         embed.add_field(
-            name="Roles to remove",
+            name="Roles that will be removed",
             value=(", ".join(roles) or "None")[:1024] if member else "Not in the server",
             inline=False)
         await interaction.followup.send(embed=embed, view=ConfirmBlacklist(
             interaction.user.id, target_id, user.name, type.value, reason, days))
+
+    async def delete_entry(interaction, undo: dict, kind: str) -> bool:
+        status, data = await post_to_sheet({
+            "type": "unpunish", "kind": kind, "username": undo["username"],
+            "reason": undo["reason"], "end": undo["end"], "case": undo["case"],
+            "issuer": str(interaction.user),
+        })
+        return bool(succeeded(status, data) and data.get("deleted"))
+
+    async def reverse_strike(interaction, undo: dict):
+        if not await delete_entry(interaction, undo, "strike"):
+            return False, "Nothing was reversed: I couldn't find that strike on the sheet."
+        text = "The strike was deleted."
+        status, data = await post_to_sheet({"type": "strikes"})
+        if succeeded(status, data) and "counts" in data:
+            count = data["counts"].get(undo["username"].lower(), 0)
+            async with lock:
+                if not await set_strike_role(interaction.guild, undo["user_id"], count):
+                    return True, text + " I couldn't fix the strike role."
+            return True, text + f" They now have {count} active strike(s)."
+        return True, text + " Check their strike role."
+
+    async def reverse_blacklist(interaction, undo: dict):
+        if not await delete_entry(interaction, undo, "blacklist"):
+            return False, "Nothing was reversed: I couldn't find that blacklist on the sheet."
+        async with lock:
+            state["blacklists"] = [
+                e for e in state["blacklists"]
+                if not (e["user_id"] == undo["user_id"] and e["role_id"] in undo["take"])]
+            save_state(state)
+        text = "The blacklist was deleted."
+        text += await command_log.change_roles(
+            interaction.guild, undo["user_id"], give=undo["give"], take=undo["take"],
+            reason=f"Reversed by {interaction.user}")
+        return True, text
+
+    command_log.handlers["strike"] = reverse_strike
+    command_log.handlers["blacklist"] = reverse_blacklist
