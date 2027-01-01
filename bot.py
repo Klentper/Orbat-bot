@@ -733,6 +733,7 @@ trial_pings.setup(
     parse_date=parse_date,
     timezone=TIMEZONE,
     role_id=ROLE_IDS["management"],
+    mod_role_id=ROLE_IDS["head_of_mod"],
 )
 
 command_log.setup(
