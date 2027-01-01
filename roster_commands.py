@@ -17,7 +17,7 @@ ERRORS = {
 
 
 def setup(bot, *, post_to_sheet, has_allowed_role, can_change_tab, parse_date,
-          today_date, date_format, start_date_choices):
+          today_date, date_format, start_date_choices, clear_loa, is_ownership):
     cache = {"sections": {}, "time": 0.0, "task": None}
 
     def succeeded(status, data):
@@ -84,6 +84,11 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_change_tab, parse_date,
             await interaction.response.send_message(
                 "You don't have permission to add people to that tab.", ephemeral=True)
             return
+        if "ownership" in section.lower() and not is_ownership(interaction.user):
+            await interaction.response.send_message(
+                "Only **Ownership** or the server owner can add people to that section.",
+                ephemeral=True)
+            return
         moved = parse_date(last_movement) if last_movement else today_date()
         if not moved:
             await interaction.response.send_message(
@@ -144,6 +149,14 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_change_tab, parse_date,
             })
             if succeeded(code, data) and "removed" in data:
                 text = f"Removed {data['removed']} row(s) for <@{self.user_id}>."
+                # Keep the LOA role only if they are still listed on another tab.
+                found_code, found = await post_to_sheet(
+                    {"type": "find_user", "user_id": str(self.user_id)})
+                if succeeded(found_code, found) and found.get("rows") == []:
+                    if not await clear_loa(interaction.guild_id, self.user_id):
+                        text += " The LOA role could not be removed."
+                elif not succeeded(found_code, found):
+                    text += " I couldn't check their LOA role, so use `/loaend` if needed."
             else:
                 text = f"Removal failed (status `{code}`). Check the sheet before retrying."
             await interaction.edit_original_response(
@@ -189,6 +202,12 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_change_tab, parse_date,
             await interaction.followup.send(
                 "Removing them from Moderators needs Head of Mod, Ownership or the server "
                 "owner. Pick another tab with the `tab` option.")
+            return
+        if (any("ownership" in r["section"].lower() for r in rows)
+                and not is_ownership(interaction.user)):
+            await interaction.followup.send(
+                "They're in an Ownership section, so only Ownership or the server owner "
+                "can remove them there. Pick another tab with the `tab` option.")
             return
         embed = discord.Embed(
             title="Remove from the roster?",

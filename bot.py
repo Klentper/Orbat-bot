@@ -35,7 +35,12 @@ ALLOWED_LOA_ROLES = {
 }
 
 intents = discord.Intents.default()
-bot = commands.Bot(command_prefix="!", intents=intents)
+bot = commands.Bot(
+    command_prefix="!",
+    intents=intents,
+    # Typed text such as a reason must never ping everyone or a role.
+    allowed_mentions=discord.AllowedMentions(everyone=False, roles=False),
+)
 
 
 def has_allowed_role(member: discord.Member | discord.User) -> bool:
@@ -61,7 +66,7 @@ def parse_date(date_str: str):
 
 def _post_to_sheet_blocking(payload: dict) -> tuple[int, dict | str]:
     body = {"secret": WEBHOOK_SECRET, **payload}
-    res = requests.post(WEB_APP_URL, json=body, timeout=15)
+    res = requests.post(WEB_APP_URL, json=body, timeout=30)
     try:
         return res.status_code, res.json()
     except ValueError:
@@ -74,13 +79,44 @@ async def post_to_sheet(payload: dict) -> tuple[int, dict | str]:
         return await asyncio.to_thread(_post_to_sheet_blocking, payload)
     except requests.RequestException as exc:
         # Status 0 means no reply. The details are left out to keep the URL private.
-        return 0, f"Request failed: {type(exc).__name__}"
+        return 0, (
+            f"Request failed: {type(exc).__name__}. The change may still have "
+            "gone through, so check /logs before retrying."
+        )
+
+
+def short(value) -> str:
+    """Keep error details small enough for a Discord message."""
+    text = str(value)
+    return text if len(text) <= 300 else text[:300] + "…"
+
+
+def split_messages(lines: list[str], limit: int = 2000) -> list[str]:
+    """Join lines into as few messages as Discord's length limit allows."""
+    messages = [""]
+    for line in lines:
+        line = line if len(line) <= 400 else line[:399] + "…"
+        if messages[-1] and len(messages[-1]) + len(line) + 1 > limit:
+            messages.append("")
+        messages[-1] += ("\n" if messages[-1] else "") + line
+    return messages
 
 
 @bot.event
 async def on_ready():
     await bot.tree.sync()
     print(f"Logged in as {bot.user} (ID: {bot.user.id})")
+
+
+async def give_loa_role(interaction: discord.Interaction, payload: dict):
+    if interaction.guild_id is None:
+        return
+    ok = await record_loa(
+        interaction.guild_id, int(payload["user_id"]),
+        payload["start_date"], payload["end_date"], payload["tab"],
+    )
+    if not ok:
+        await interaction.followup.send(ROLE_FAILED, ephemeral=True)
 
 
 class LoaConfirmView(discord.ui.View):
@@ -123,9 +159,10 @@ class LoaConfirmView(discord.ui.View):
                 f"from `{self.payload['start_date']}` to `{self.payload['end_date']}` "
                 f"(`{self.duration_days}` days) — *{self.payload['reason']}*."
             )
+            await give_loa_role(interaction, self.payload)
         else:
             await interaction.followup.send(
-                f"Sheet update failed (status `{status}`): `{data}`",
+                f"Sheet update failed (status `{status}`): `{short(data)}`",
                 ephemeral=True,
             )
         self.stop()
@@ -180,6 +217,27 @@ def can_change_tab(
     if MOD_TEAM_ROLE_ID not in target_roles:
         return tab is None  # not a moderator, so "All" has no mod entry to change
     return STAFF_ROLE_ID in target_roles  # moderator who is also staff
+
+
+ROLE_FAILED = (
+    "The LOA role could not be updated. Check that the bot has Manage Roles "
+    "and is above the LOA role."
+)
+
+async def may_change_tab(
+    user: discord.abc.User, tab: str | None, target: discord.abc.User | None
+) -> bool:
+    """can_change_tab, plus a sheet check for moderators missing the Discord role."""
+    if not can_change_tab(user, tab, target):
+        return False
+    if tab is not None or target is None or can_change_tab(user, "Moderators"):
+        return True
+    if any(role.id == MOD_TEAM_ROLE_ID for role in getattr(target, "roles", [])):
+        return True  # already judged by their roles
+    status, data = await post_to_sheet({"type": "find_user", "user_id": str(target.id)})
+    if not (status == 200 and isinstance(data, dict) and data.get("ok")):
+        return False
+    return {row["tab"] for row in data.get("rows", [])} != {"Moderators"}
 
 
 MOD_TAB_DENIED = (
@@ -282,6 +340,10 @@ async def loa(
     target = member or interaction.user
     await interaction.response.defer(thinking=True)
 
+    if not await may_change_tab(interaction.user, tab_value, target):
+        await interaction.followup.send(MOD_TAB_DENIED, ephemeral=True)
+        return
+
     check_status, check_data = await post_to_sheet(
         {
             "type": "loa_check",
@@ -363,9 +425,10 @@ async def loa(
             f"LOA logged for **{target.display_name}** from `{payload['start_date']}` to `{payload['end_date']}` "
             f"(`{duration_days}` days) — *{payload['reason']}*."
         )
+        await give_loa_role(interaction, payload)
     else:
         await interaction.followup.send(
-            f"Sheet update failed (status `{status}`): `{data}`",
+            f"Sheet update failed (status `{status}`): `{short(data)}`",
             ephemeral=True,
         )
 
@@ -375,7 +438,7 @@ async def loa(
 )
 @app_commands.describe(
     limit="How many entries to show (default 10, max 25)",
-    target="Filter by target username or ID",
+    target="Filter by username, ID or mention",
     action="Filter by action type (e.g. LOA, REVERT)",
 )
 async def logs_cmd(
@@ -406,7 +469,7 @@ async def logs_cmd(
     if status != 200 or not isinstance(data, dict) or not data.get("ok"):
         err = data.get("error", data) if isinstance(data, dict) else data
         await interaction.followup.send(
-            f"Failed to fetch logs: `{err}`", ephemeral=True
+            f"Failed to fetch logs: `{short(err)}`", ephemeral=True
         )
         return
 
@@ -425,7 +488,8 @@ async def logs_cmd(
             f"({item.get('tab') or 'N/A'}) by *{item.get('issuer') or 'Unknown'}* — *{item.get('reason') or 'N/A'}*"
         )
 
-    await interaction.followup.send("\n".join(lines)[:4000], ephemeral=True)
+    for message in split_messages(lines):
+        await interaction.followup.send(message, ephemeral=True)
 
 
 @bot.tree.command(
@@ -478,7 +542,7 @@ async def revert_cmd(interaction: discord.Interaction, case_number: int):
         err = data.get("error", "unknown") if isinstance(data, dict) else data
         msg = data.get("message", "") if isinstance(data, dict) else ""
         await interaction.followup.send(
-            f"Could not revert **Case #{case_number}**: `{err}` {msg}".strip()
+            f"Could not revert **Case #{case_number}**: `{short(err)}` {short(msg)}".strip()
         )
         return
 
@@ -487,8 +551,29 @@ async def revert_cmd(interaction: discord.Interaction, case_number: int):
         f"(logged as **Case #{data.get('newCase', 'N/A')}**)."
     )
 
+    # Make the role match the dates that were just restored on the sheet.
+    user_id = "".join(ch for ch in str(data.get("discordId", "")) if ch.isdigit())
+    if not user_id or interaction.guild_id is None:
+        await interaction.followup.send(
+            "I couldn't tell whose role to update, so use `/loaend` if needed.",
+            ephemeral=True,
+        )
+        return
+    # loaEnd is the latest LOA left on any tab, so start again from that.
+    ok = await clear_loa(interaction.guild_id, int(user_id))
+    end = parse_date(str(data.get("loaEnd", "")))
+    if ok and end and end >= today_date():
+        start = parse_date(str(data.get("loaStart", ""))) or today_date()
+        ok = await record_loa(
+            interaction.guild_id, int(user_id),
+            start.strftime(DATE_FORMAT), end.strftime(DATE_FORMAT),
+            data.get("loaTab") or case_tab,
+        )
+    if not ok:
+        await interaction.followup.send(ROLE_FAILED, ephemeral=True)
 
-loa_requests.setup(
+
+record_loa, clear_loa = loa_requests.setup(
     bot,
     post_to_sheet=post_to_sheet,
     has_allowed_role=has_allowed_role,
@@ -498,6 +583,7 @@ loa_requests.setup(
     date_format=DATE_FORMAT,
     start_date_choices=start_date_choices,
     can_change_tab=can_change_tab,
+    may_change_tab=may_change_tab,
     mod_tab_denied=MOD_TAB_DENIED,
     is_ownership=is_ownership,
 )
@@ -514,6 +600,8 @@ roster_commands.setup(
     today_date=today_date,
     date_format=DATE_FORMAT,
     start_date_choices=start_date_choices,
+    clear_loa=clear_loa,
+    is_ownership=is_ownership,
 )
 
 bot.run(DISCORD_TOKEN)
