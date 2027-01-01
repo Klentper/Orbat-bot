@@ -7,6 +7,13 @@ import time
 import discord
 from discord import app_commands
 
+from orbat_check import SECTION_ROLE_IDS, TRACKS
+
+# Removed along with that tab, besides its rank roles.
+SERVICER_STAFF_ID = 1565995330821038181
+# Removed only when someone is no longer on any tab, besides the Staff role.
+GENERAL_ROLE_IDS = {1575520786561761462, SECTION_ROLE_IDS["headmanager"]}  # Support Staff, Head Manager
+
 TABS = ("Servicers", "Promoters", "Moderators")
 
 
@@ -23,8 +30,19 @@ ERRORS = {
 }
 
 
+def roles_to_remove(removed: set, remaining: set, staff_id: int, mod_id: int) -> set:
+    """Role IDs that go with the removed tabs. Strike and Ownership roles stay."""
+    extra = {"Servicers": {SERVICER_STAFF_ID}, "Moderators": {mod_id}}
+    found = set()
+    for tab in removed - remaining:
+        found |= {SECTION_ROLE_IDS[name] for name in TRACKS[tab]} | extra.get(tab, set())
+    if removed and not remaining:
+        found |= GENERAL_ROLE_IDS | {staff_id}
+    return found
+
+
 def setup(bot, *, post_to_sheet, has_allowed_role, can_change_tab, parse_date,
-          today_date, date_format, start_date_choices, clear_loa, is_ownership):
+          today_date, date_format, start_date_choices, clear_loa, is_ownership, staff_id, mod_id):
     cache = {"sections": {}, "time": 0.0, "task": None}
 
     def succeeded(status, data):
@@ -126,6 +144,33 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_change_tab, parse_date,
             await interaction.followup.send(ERRORS.get(
                 error, f"Couldn't add them (status `{code}`). Check the sheet before retrying."))
 
+    async def held_roles(guild, user_id: int, role_ids: set):
+        """The member and which of these roles they have. (None, []) if they left."""
+        try:
+            member = await guild.fetch_member(user_id)
+        except discord.NotFound:
+            return None, []
+        return member, [r for r in member.roles if r.id in role_ids]
+
+    async def strip_roles(guild, user_id: int, role_ids: set, issuer) -> str:
+        """Remove the roles one by one and describe what happened."""
+        try:
+            member, roles = await held_roles(guild, user_id, role_ids)
+        except discord.HTTPException:
+            return " I couldn't check their roles, so remove those by hand."
+        removed, failed = [], []
+        for role in roles:
+            try:
+                await member.remove_roles(role, reason=f"Removed from the roster by {issuer}")
+                removed.append(role.name)
+            except discord.HTTPException:
+                failed.append(role.name)
+        text = f" Roles removed: {', '.join(removed)}." if removed else ""
+        if failed:
+            text += (f" I couldn't remove: {', '.join(failed)}. "
+                     "My role needs Manage Roles and must be above them.")
+        return text
+
     class ConfirmRemove(discord.ui.View):
         def __init__(self, issuer_id: int, user_id: int, tabs: list):
             super().__init__(timeout=60)
@@ -156,14 +201,21 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_change_tab, parse_date,
             })
             if succeeded(code, data) and "removed" in data:
                 text = f"Removed {data['removed']} row(s) for ID `{self.user_id}`."
-                # Keep the LOA role only if they are still listed on another tab.
+                # Look again, so roles still needed for another tab are kept.
                 found_code, found = await post_to_sheet(
                     {"type": "find_user", "user_id": str(self.user_id)})
-                if succeeded(found_code, found) and found.get("rows") == []:
-                    if not await clear_loa(interaction.guild_id, self.user_id):
+                if not (succeeded(found_code, found) and "rows" in found):
+                    text += " I couldn't check their other tabs, so no roles were removed."
+                elif data["removed"]:
+                    remaining = {r["tab"] for r in found["rows"]}
+                    text += await strip_roles(
+                        interaction.guild,
+                        self.user_id,
+                        roles_to_remove(set(self.tabs), remaining, staff_id, mod_id),
+                        interaction.user,
+                    )
+                    if not remaining and not await clear_loa(interaction.guild_id, self.user_id):
                         text += " The LOA role could not be removed."
-                elif not succeeded(found_code, found):
-                    text += " I couldn't check their LOA role, so use `/loaend` if needed."
             else:
                 text = f"Removal failed (status `{code}`). Check the sheet before retrying."
             await interaction.edit_original_response(
@@ -231,5 +283,17 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_change_tab, parse_date,
             colour=0x73121F,
         )
         embed.add_field(name="Discord", value=f"<@{target_id}>\nID `{target_id}`")
+        # Show which roles will go before anyone presses Remove.
+        remaining = {r["tab"] for r in data["rows"]} - set(tabs)
+        try:
+            member, roles = await held_roles(
+                interaction.guild, target_id,
+                roles_to_remove(set(tabs), remaining, staff_id, mod_id))
+            listed = ", ".join(r.mention for r in roles) or "None"
+            if member is None:
+                listed = "None, they're not in the server"
+        except discord.HTTPException:
+            listed = "Couldn't check"
+        embed.add_field(name="Roles to remove", value=listed[:1024], inline=False)
         await interaction.followup.send(
             embed=embed, view=ConfirmRemove(interaction.user.id, target_id, tabs))
