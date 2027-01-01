@@ -635,15 +635,12 @@ orbat_check.setup(
     post_to_sheet=post_to_sheet,
     staff_id=STAFF_ROLE_ID,
     mod_id=MOD_TEAM_ROLE_ID,
-    parse_date=parse_date,
-    today_date=today_date,
 )
 
 end_dates.setup(
     bot,
     post_to_sheet=post_to_sheet,
     has_allowed_role=has_allowed_role,
-    split_messages=split_messages,
     staff_role_ids={STAFF_ROLE_ID, MOD_TEAM_ROLE_ID},
     parse_date=parse_date,
     today_date=today_date,

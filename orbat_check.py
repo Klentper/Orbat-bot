@@ -299,33 +299,44 @@ def summary(boxes: list) -> str:
     return "\n".join(dict.fromkeys(heading for heading, _ in boxes))
 
 
-def setup(bot, *, post_to_sheet, staff_id, mod_id, parse_date, today_date):
-    async def all_members(guild_id: int) -> list:
-        """Ask Discord for every member, 1000 at a time."""
-        members, after = [], None
-        while True:
-            page = await bot.http.get_members(guild_id, 1000, after)
-            members.extend(page)
-            if len(page) < 1000:
-                return members
-            after = max(int(m["user"]["id"]) for m in page)
+async def all_members(bot, guild_id: int) -> list:
+    """Ask Discord for every member, 1000 at a time."""
+    members, after = [], None
+    while True:
+        page = await bot.http.get_members(guild_id, 1000, after)
+        members.extend(page)
+        if len(page) < 1000:
+            return members
+        after = max(int(m["user"]["id"]) for m in page)
+
+
+async def send_pages(interaction, boxes: list):
+    """Send (heading, text) pages as one embed with buttons to flip through."""
+    embeds = []
+    for number, (heading, text) in enumerate(boxes, 1):
+        embed = discord.Embed(title=heading, description=text, colour=GARNET)
+        embed.set_footer(text=f"Page {number}/{len(boxes)}")
+        embeds.append(embed)
+    if len(embeds) == 1:
+        await interaction.followup.send(embed=embeds[0])
+        return
 
     class Pager(discord.ui.View):
-        def __init__(self, embeds: list):
+        def __init__(self):
             super().__init__(timeout=600)
-            self.embeds, self.index, self.message = embeds, 0, None
+            self.index, self.message = 0, None
 
-        async def show(self, interaction: discord.Interaction, step: int):
-            self.index = (self.index + step) % len(self.embeds)
-            await interaction.response.edit_message(embed=self.embeds[self.index])
+        async def show(self, press: discord.Interaction, step: int):
+            self.index = (self.index + step) % len(embeds)
+            await press.response.edit_message(embed=embeds[self.index])
 
         @discord.ui.button(label="◀", style=discord.ButtonStyle.secondary)
-        async def back(self, interaction: discord.Interaction, button: discord.ui.Button):
-            await self.show(interaction, -1)
+        async def back(self, press: discord.Interaction, button: discord.ui.Button):
+            await self.show(press, -1)
 
         @discord.ui.button(label="▶", style=discord.ButtonStyle.secondary)
-        async def next(self, interaction: discord.Interaction, button: discord.ui.Button):
-            await self.show(interaction, 1)
+        async def next(self, press: discord.Interaction, button: discord.ui.Button):
+            await self.show(press, 1)
 
         async def on_timeout(self):
             if self.message:
@@ -334,6 +345,11 @@ def setup(bot, *, post_to_sheet, staff_id, mod_id, parse_date, today_date):
                 except discord.HTTPException:
                     pass
 
+    view = Pager()
+    view.message = await interaction.followup.send(embed=embeds[0], view=view, wait=True)
+
+
+def setup(bot, *, post_to_sheet, staff_id, mod_id):
     @bot.tree.command(name="orbatcheck", description="Compare the orbat with Discord roles")
     @app_commands.guild_only()
     async def orbatcheck(interaction: discord.Interaction):
@@ -354,7 +370,7 @@ def setup(bot, *, post_to_sheet, staff_id, mod_id, parse_date, today_date):
             await reply("The sheet returned no roster rows, so nothing was compared.")
             return
         try:
-            members = await all_members(interaction.guild_id)
+            members = await all_members(bot, interaction.guild_id)
         except discord.Forbidden:
             await reply(
                 "I can't see the member list. Turn on **Server Members Intent** for me "
@@ -366,20 +382,10 @@ def setup(bot, *, post_to_sheet, staff_id, mod_id, parse_date, today_date):
 
         roles = {r.id: r.name for r in interaction.guild.roles if not r.is_default()}
         report = compare(data["rows"], members, roles, staff_id, mod_id)
-        report += expiries(data, members, today_date(), parse_date)
         boxes = pages(report)
         if not boxes:
             await interaction.followup.send(embed=discord.Embed(
                 title="✅ Orbat check", description="All good.", colour=GARNET))
             return
-        overview = summary(boxes)
-        if "strike_list" not in data:
-            overview += "\n\nUpdate the Apps Script to see strike and blacklist dates."
-        boxes.insert(0, ("📋 Orbat check", overview))
-        embeds = []
-        for number, (heading, text) in enumerate(boxes, 1):
-            embed = discord.Embed(title=heading, description=text, colour=GARNET)
-            embed.set_footer(text=f"Page {number}/{len(boxes)}")
-            embeds.append(embed)
-        view = Pager(embeds)
-        view.message = await interaction.followup.send(embed=embeds[0], view=view, wait=True)
+        boxes.insert(0, ("📋 Orbat check", summary(boxes)))
+        await send_pages(interaction, boxes)
