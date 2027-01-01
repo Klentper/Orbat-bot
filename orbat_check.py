@@ -18,9 +18,24 @@ SECTION_ROLE_IDS = {
         1555119495993892985: ("moderator", "mod"),
         1555117868943806484: ("trialmoderator", "trialmod"),
         1528023029710590042: ("promotermanager",),
+        1562419160770678936: ("headmanager",),
+        1528022913469386832: ("servicermanager",),
+        1582639477657051317: ("executivepromoter",),
+        1515639754933407946: ("eliteservicer",),
+        1527990428467597474: ("seniorpromoter",),
+        1515639584816500816: ("seniorservicer",),
+        1527989987189063830: ("promoter",),
+        1515639100839821322: ("servicer",),
+        1582639390319058954: ("novicepromoter",),
+        1527981362899062794: ("trialservicer",),
     }.items()
     for name in names
 }
+
+# General staff roles. Anyone with one of these (or Staff or Mod Team) needs a rank role.
+GENERAL_STAFF_IDS = {1565995330821038181, 1575520786561761462}  # Servicer Staff, Support Staff
+RANK_IDS = set(SECTION_ROLE_IDS.values())
+STRIKE_IDS = {1: 1533463752643710996, 2: 1533463831886430249, 3: 1533463911435599972}
 
 EMPTY_NAMES = {"", "n/a", "na", "-", "vacant", "tba"}
 
@@ -38,6 +53,7 @@ def compare(rows: list, members: list, roles: dict, staff_id: int, mod_id: int) 
     no_id, gone, no_staff, wrong_rank = [], [], [], []
     in_section: dict[int, set] = {}  # role ID -> people listed in that section
     unmatched = set()
+    strikes: dict[int, int] = {}  # Discord ID -> strikes on the sheet
     by_name = {simple(name): rid for rid, name in roles.items()}
 
     for row in rows:
@@ -50,6 +66,9 @@ def compare(rows: list, members: list, roles: dict, staff_id: int, mod_id: int) 
             continue
         uid = int(digits)
         listed.add(uid)
+        if "strikes" in row:
+            count = re.search(r"\d+", str(row["strikes"]))
+            strikes[uid] = max(strikes.get(uid, 0), min(int(count.group()), 3) if count else 0)
         if row["tab"] == "Moderators":
             on_mod_tab.add(uid)
         wanted = SECTION_ROLES.get(row["section"], row["section"])
@@ -80,9 +99,20 @@ def compare(rows: list, members: list, roles: dict, staff_id: int, mod_id: int) 
     ]
     extra_role = [
         f"<@{uid}> has **{roles[rid]}** but isn't in that section"
-        for rid, listed_here in in_section.items() if rid not in (staff_id, mod_id)
+        for rid, listed_here in in_section.items() if rid not in any_staff
         for uid, have in held.items() if rid in have and uid in listed and uid not in listed_here
     ]
+
+    any_staff = GENERAL_STAFF_IDS | {staff_id, mod_id}
+    no_rank = [f"<@{uid}>" for uid, have in held.items()
+               if have & any_staff and not have & RANK_IDS]
+    wrong_strikes = []
+    for uid, on_sheet in strikes.items():
+        if uid not in held:
+            continue
+        on_discord = max((n for n, rid in STRIKE_IDS.items() if rid in held[uid]), default=0)
+        if on_discord != on_sheet:
+            wrong_strikes.append(f"<@{uid}>: sheet has {on_sheet}, Discord has {on_discord}")
 
     report = []
     for title, entries in (
@@ -93,6 +123,8 @@ def compare(rows: list, members: list, roles: dict, staff_id: int, mod_id: int) 
         ("On the Moderators tab without the Mod Team role", mod_extra),
         ("Missing the role for their section", wrong_rank),
         ("Have a rank role for another section", extra_role),
+        ("Staff without any rank role", no_rank),
+        ("Strikes don't match", wrong_strikes),
         ("Rows with no Discord ID", no_id),
         ("Ranks not checked (no role with this name)", sorted(unmatched)),
     ):
