@@ -15,6 +15,8 @@ GARNET = 0x73121F
 ctx: dict = {}
 # Undo type -> async function(interaction, undo) returning (done, text).
 handlers: dict = {}
+# Each takes (member, role IDs) and returns the IDs that may still be given.
+filters: list = []
 
 
 def load_state() -> dict:
@@ -95,7 +97,8 @@ async def log_loa(command: str, actor, payload: dict, data: dict, loa_role_id: i
     )
 
 
-async def change_roles(guild, user_id: int, give=(), take=(), reason: str = "") -> str:
+async def change_roles(guild, user_id: int, give=(), take=(), reason: str = "",
+                       filtered: bool = False) -> str:
     """Add and remove roles one by one and describe any problem."""
     if not give and not take:
         return ""
@@ -106,6 +109,9 @@ async def change_roles(guild, user_id: int, give=(), take=(), reason: str = "") 
     except discord.HTTPException:
         return " I couldn't reach them, so change their roles by hand."
     failed = False
+    if filtered:
+        for allow in filters:
+            give = allow(member, give)
     for role_ids, change in ((give, member.add_roles), (take, member.remove_roles)):
         for role_id in role_ids:
             role = guild.get_role(role_id)
@@ -137,7 +143,7 @@ async def reverse_cases(interaction, undo: dict):
         user_id = int(digits)
         text += await change_roles(
             interaction.guild, user_id, give=undo.get("give", ()),
-            reason=f"Reversed by {interaction.user}")
+            reason=f"Reversed by {interaction.user}", filtered=True)
         # Make the LOA role match the dates now on the sheet.
         ok = await ctx["clear_loa"](interaction.guild_id, user_id)
         end = ctx["parse_date"](str(last.get("loaEnd", "")))

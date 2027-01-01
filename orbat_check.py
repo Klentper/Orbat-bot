@@ -1,6 +1,7 @@
 """/orbatcheck: compare the roster sheet with Discord roles. Changes nothing."""
 
 import re
+import time
 
 import discord
 from discord import app_commands
@@ -112,6 +113,9 @@ def compare(rows: list, members: list, roles: dict, staff_id: int, mod_id: int,
                 problem = f"wrong ID `{uid}`" if uid else "no ID"
                 no_id.append(f"{who(match)} {problem} ({where})")
             uid = match
+        elif match and match != uid:
+            no_id.append(
+                f"`{username}` has {who(uid)}'s ID, but {who(match)} has that name ({where})")
         if uid is None:
             if username.lower() not in EMPTY_NAMES:
                 no_id.append(f"`{username}` no ID ({where})")
@@ -389,10 +393,21 @@ async def send_pages(interaction, boxes: list):
     view.message = await interaction.followup.send(embed=embeds[0], view=view, wait=True)
 
 
+COOLDOWN = 30  # seconds, because anyone can run this and it reads the whole sheet
+
+
 def setup(bot, *, post_to_sheet, staff_id, mod_id):
+    last_run: dict[int, float] = {}
+
     @bot.tree.command(name="orbatcheck", description="Compare the orbat with Discord roles")
     @app_commands.guild_only()
     async def orbatcheck(interaction: discord.Interaction):
+        wait = COOLDOWN - (time.monotonic() - last_run.get(interaction.guild_id, -COOLDOWN))
+        if wait > 0:
+            await interaction.response.send_message(
+                f"It was just run. Try again in {int(wait) + 1} seconds.", ephemeral=True)
+            return
+        last_run[interaction.guild_id] = time.monotonic()
         await interaction.response.defer()
 
         async def reply(text):

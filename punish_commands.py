@@ -206,7 +206,8 @@ def setup(bot, *, post_to_sheet, has_allowed_role, is_ownership, can_mod_blackli
             tabs=["Strikes"],
             undo={"type": "strike", "user_id": member.id, "username": member.name,
                   "reason": data["reason"], "end": data["end"], "case": data["case"]}
-            if "case" in data else None)
+            if "case" in data else None,
+            needs="ownership" if has_allowed_role(member) else "")
         await interaction.followup.send(text, allowed_mentions=discord.AllowedMentions.none())
 
     class ConfirmBlacklist(discord.ui.View):
@@ -301,7 +302,8 @@ def setup(bot, *, post_to_sheet, has_allowed_role, is_ownership, can_mod_blackli
                       "end": data["end"], "case": data["case"], "give": taken,
                       "take": [role_id] if added_role else []}
                 if "case" in data else None,
-                needs="mod_blacklist" if self.kind == "Mod" else "")
+                needs="ownership" if member is not None and has_allowed_role(member)
+                else "mod_blacklist" if self.kind == "Mod" else "")
             await interaction.edit_original_response(
                 content="\n".join([f"{self.kind} blacklist recorded for ID `{self.user_id}` "
                                    f"({length}).", *notes]) + log_problem,
