@@ -37,6 +37,17 @@ GENERAL_STAFF_IDS = {1565995330821038181, 1575520786561761462}  # Servicer Staff
 RANK_IDS = set(SECTION_ROLE_IDS.values())
 STRIKE_IDS = {1: 1533463752643710996, 2: 1533463831886430249, 3: 1533463911435599972}
 
+# Lowest rank first. Being listed at a higher rank covers the ones below it.
+TRACKS = {
+    "Servicers": ("trialservicer", "servicer", "seniorservicer", "eliteservicer", "servicermanager"),
+    "Promoters": ("novicepromoter", "promoter", "seniorpromoter", "executivepromoter", "promotermanager"),
+    "Moderators": ("trialmoderator", "moderator", "seniormod", "headofmod"),
+}
+RANK_LEVELS = {
+    SECTION_ROLE_IDS[name]: (track, level)
+    for track, names in TRACKS.items() for level, name in enumerate(names)
+}
+
 EMPTY_NAMES = {"", "n/a", "na", "-", "vacant", "tba"}
 
 
@@ -62,6 +73,8 @@ def compare(rows: list, members: list, roles: dict, staff_id: int, mod_id: int) 
     no_id, gone, no_staff, wrong_rank = [], [], [], []
     in_section: dict[int, set] = {}  # role ID -> people listed in that section
     unmatched = set()
+    top = set()  # Ownership and Head Manager need no other rows
+    highest: dict[tuple, int] = {}  # (Discord ID, track) -> best listed level
     strikes: dict[int, int] = {}  # Discord ID -> strikes on the sheet
     by_name = {simple(name): rid for rid, name in roles.items()}
 
@@ -81,6 +94,14 @@ def compare(rows: list, members: list, roles: dict, staff_id: int, mod_id: int) 
         if row["tab"] == "Moderators":
             on_mod_tab.add(uid)
         wanted = SECTION_ROLES.get(row["section"], row["section"])
+        section = simple(wanted)
+        if "ownership" in section or section == "headmanager":
+            top.add(uid)
+        rank = RANK_LEVELS.get(SECTION_ROLE_IDS.get(section))
+        if rank is None and ("manager" in section or "headof" in section):
+            rank = (row["tab"], 99)  # a manager section covers its whole tab
+        if rank is not None:
+            highest[uid, rank[0]] = max(highest.get((uid, rank[0]), -1), rank[1])
         role_id = SECTION_ROLE_IDS.get(simple(wanted))
         if role_id not in roles:
             role_id = by_name.get(simple(wanted)) if simple(wanted) else None
@@ -100,21 +121,29 @@ def compare(rows: list, members: list, roles: dict, staff_id: int, mod_id: int) 
     not_listed = [who(uid) for uid in sorted(staff - listed)]
     mod_missing = [
         who(uid) for uid, have in held.items()
-        if mod_id in have and uid in listed and uid not in on_mod_tab
+        if mod_id in have and uid in listed and uid not in on_mod_tab and uid not in top
     ]
     mod_extra = [
         who(uid) for uid in sorted(on_mod_tab)
         if uid in held and mod_id not in held[uid]
     ]
+    def covered(uid: int, role_id: int) -> bool:
+        if uid in top:
+            return True
+        if role_id not in RANK_LEVELS:
+            return False
+        track, level = RANK_LEVELS[role_id]
+        return highest.get((uid, track), -1) > level
+
     any_staff = GENERAL_STAFF_IDS | {staff_id, mod_id}
     extra_role = [
         f"{who(uid)} has **{roles[rid]}** but isn't in that section"
         for rid, listed_here in in_section.items() if rid not in any_staff
-        for uid, have in held.items() if rid in have and uid in listed and uid not in listed_here
+        for uid, have in held.items() if rid in have and uid in listed and uid not in listed_here and not covered(uid, rid)
     ]
 
     no_rank = [who(uid) for uid, have in held.items()
-               if have & any_staff and not have & RANK_IDS]
+               if have & any_staff and not have & RANK_IDS and uid not in top]
     wrong_strikes = []
     for uid, on_sheet in strikes.items():
         if uid not in held:
