@@ -69,7 +69,7 @@ def simple(name: str) -> str:
 
 
 def compare(rows: list, members: list, roles: dict, staff_id: int, mod_id: int,
-            anywhere: list = ()) -> list:
+            anywhere: list = (), strike_list: list | None = None) -> list:
     """rows come from the sheet, members from Discord, roles maps role ID to name.
 
     anywhere holds every cell on the orbat tabs, so someone written outside the
@@ -203,13 +203,28 @@ def compare(rows: list, members: list, roles: dict, staff_id: int, mod_id: int,
     no_rank = [who(uid) + staff_roles(uid) for uid, have in held.items()
                if have & any_staff and not have & RANK_IDS
                and uid not in top and uid not in OWNER_IDS]
+    if strike_list is not None:
+        # Count the Strikes tab itself: the Strikes column on a row can be out of date.
+        names: dict[int, set] = {}
+        for row in rows:
+            name = row["username"].strip().lower().lstrip("@")
+            digits = re.sub(r"\D", "", row["discord_id"])
+            uid = by_username.get(name) or (int(digits) if digits else None)
+            if uid in people and uid not in OWNER_IDS:
+                names.setdefault(uid, set()).update(
+                    {name, people[uid]["user"].get("username", "").lower()} - {""})
+        strikes = {
+            uid: min(3, sum(e["username"].strip().lower() in known for e in strike_list))
+            for uid, known in names.items()
+        }
     wrong_strikes = []
     for uid, on_sheet in strikes.items():
         if uid not in held:
             continue
         on_discord = max((n for n, rid in STRIKE_IDS.items() if rid in held[uid]), default=0)
         if on_discord != on_sheet:
-            wrong_strikes.append(f"{who(uid)} sheet {on_sheet}, Discord {on_discord}")
+            wrong_strikes.append(
+                f"{who(uid)} Strikes tab {on_sheet}, Discord role {on_discord}")
 
     report = []
     for title, entries in (
@@ -404,7 +419,7 @@ def setup(bot, *, post_to_sheet, staff_id, mod_id):
 
         roles = {r.id: r.name for r in interaction.guild.roles if not r.is_default()}
         report = compare(data["rows"], members, roles, staff_id, mod_id,
-                         data.get("cells", []))
+                         data.get("cells", []), data.get("strike_list"))
         boxes = pages(report)
         if not boxes:
             await interaction.followup.send(embed=discord.Embed(
