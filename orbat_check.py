@@ -49,6 +49,15 @@ def compare(rows: list, members: list, roles: dict, staff_id: int, mod_id: int) 
     """rows come from the sheet, members from Discord, roles maps role ID to name."""
     people = {int(m["user"]["id"]): m for m in members if not m["user"].get("bot")}
     held = {uid: {int(r) for r in m["roles"]} for uid, m in people.items()}
+
+    def who(uid: int) -> str:
+        """Names as text: a mention shows as unknown-user if the app hasn't loaded them."""
+        member = people[uid]
+        user = member["user"]
+        name = member.get("nick") or user.get("global_name") or user.get("username") or str(uid)
+        name = re.sub(r"([\\*_~`|>])", r"\\\1", name)
+        return f"**{name}** (`{user.get('username') or uid}`)"
+
     listed, on_mod_tab = set(), set()
     no_id, gone, no_staff, wrong_rank = [], [], [], []
     in_section: dict[int, set] = {}  # role ID -> people listed in that section
@@ -83,28 +92,28 @@ def compare(rows: list, members: list, roles: dict, staff_id: int, mod_id: int) 
             gone.append(f"{username or uid} ({where})")
             continue
         if not held[uid] & {staff_id, mod_id}:
-            no_staff.append(f"<@{uid}> ({where})")
+            no_staff.append(f"{who(uid)} ({where})")
         if role_id is not None and role_id not in held[uid]:
-            wrong_rank.append(f"<@{uid}> is in {where} without the **{roles[role_id]}** role")
+            wrong_rank.append(f"{who(uid)} is in {where} without the **{roles[role_id]}** role")
 
     staff = {uid for uid, have in held.items() if have & {staff_id, mod_id}}
-    not_listed = [f"<@{uid}>" for uid in sorted(staff - listed)]
+    not_listed = [who(uid) for uid in sorted(staff - listed)]
     mod_missing = [
-        f"<@{uid}>" for uid, have in held.items()
+        who(uid) for uid, have in held.items()
         if mod_id in have and uid in listed and uid not in on_mod_tab
     ]
     mod_extra = [
-        f"<@{uid}>" for uid in sorted(on_mod_tab)
+        who(uid) for uid in sorted(on_mod_tab)
         if uid in held and mod_id not in held[uid]
     ]
     any_staff = GENERAL_STAFF_IDS | {staff_id, mod_id}
     extra_role = [
-        f"<@{uid}> has **{roles[rid]}** but isn't in that section"
+        f"{who(uid)} has **{roles[rid]}** but isn't in that section"
         for rid, listed_here in in_section.items() if rid not in any_staff
         for uid, have in held.items() if rid in have and uid in listed and uid not in listed_here
     ]
 
-    no_rank = [f"<@{uid}>" for uid, have in held.items()
+    no_rank = [who(uid) for uid, have in held.items()
                if have & any_staff and not have & RANK_IDS]
     wrong_strikes = []
     for uid, on_sheet in strikes.items():
@@ -112,7 +121,7 @@ def compare(rows: list, members: list, roles: dict, staff_id: int, mod_id: int) 
             continue
         on_discord = max((n for n, rid in STRIKE_IDS.items() if rid in held[uid]), default=0)
         if on_discord != on_sheet:
-            wrong_strikes.append(f"<@{uid}>: sheet has {on_sheet}, Discord has {on_discord}")
+            wrong_strikes.append(f"{who(uid)}: sheet has {on_sheet}, Discord has {on_discord}")
 
     report = []
     for title, entries in (
