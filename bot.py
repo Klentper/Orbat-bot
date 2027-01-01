@@ -7,6 +7,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 import requests
+import end_dates
 import info_command
 import loa_requests
 import orbat_check
@@ -628,6 +629,16 @@ orbat_check.setup(
     split_messages=split_messages,
     staff_id=STAFF_ROLE_ID,
     mod_id=MOD_TEAM_ROLE_ID,
+)
+
+end_dates.setup(
+    bot,
+    post_to_sheet=post_to_sheet,
+    has_allowed_role=has_allowed_role,
+    split_messages=split_messages,
+    staff_role_ids={STAFF_ROLE_ID, MOD_TEAM_ROLE_ID},
+    parse_date=parse_date,
+    today_date=today_date,
 )
 
 bot.run(DISCORD_TOKEN)
