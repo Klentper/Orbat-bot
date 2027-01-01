@@ -70,25 +70,25 @@ def setup(bot, *, post_to_sheet, has_allowed_role):
                 "You can only look up your own details.", ephemeral=True
             )
             return
-        await interaction.response.defer(ephemeral=True)
+        await interaction.response.defer()
 
         status, data = await post_to_sheet(
             {"type": "info", "user_id": str(target.id), "username": target.name}
         )
         if not (status == 200 and isinstance(data, dict) and data.get("ok")):
             await interaction.followup.send(
-                f"Couldn't read the sheet (status `{status}`).", ephemeral=True
+                f"Couldn't read the sheet (status `{status}`)."
             )
             return
         records = data.get("records")
         if records is None:
             await interaction.followup.send(
-                "The Apps Script isn't updated for `/info` yet.", ephemeral=True
+                "The Apps Script isn't updated for `/info` yet."
             )
             return
         if not records:
             await interaction.followup.send(
-                "That person isn't on the roster.", ephemeral=True
+                "That person isn't on the roster."
             )
             return
 
@@ -96,4 +96,4 @@ def setup(bot, *, post_to_sheet, has_allowed_role):
         for embed in build_embeds(
             target.display_name, choice, records, data.get("strikes", [])
         ):
-            await interaction.followup.send(embed=embed, ephemeral=True)
+            await interaction.followup.send(embed=embed)
