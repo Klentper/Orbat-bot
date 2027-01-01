@@ -52,6 +52,16 @@ ERRORS = {
 }
 
 
+def role_warning(added: list = (), removed: list = ()) -> str:
+    """The warning shown under a command that changed roles. Takes role IDs."""
+    text = ""
+    for label, role_ids in (("added", added), ("removed", removed)):
+        if role_ids:
+            mentions = ", ".join(f"<@&{role_id}>" for role_id in role_ids)
+            text += f"\n⚠️ **Roles {label}:** {mentions}"
+    return text
+
+
 def roles_to_remove(removed: set, remaining: set, staff_id: int, mod_id: int) -> set:
     """Role IDs that go with the removed tabs. Strike and Ownership roles stay."""
     extra = {
@@ -212,12 +222,12 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_change_tab, parse_date,
             elif role_id not in held:
                 try:
                     await member.add_roles(role, reason=f"Added to the roster by {issuer}")
-                    given.append(role.name)
+                    given.append(role.id)
                 except discord.HTTPException:
                     failed.append(role.name)
-        text = f"\nRoles given: {', '.join(given) or 'none, they already had them'}."
-        if not given and failed:
-            text = ""
+        text = role_warning(added=given)
+        if not given and not failed:
+            text = "\nNo roles added, they already had them."
         if not NORMAL_RANK_IDS & set(wanted):
             text += f"\n⚠️ I found no rank role for **{section}**, so add that one by hand."
         if failed:
@@ -259,13 +269,13 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_change_tab, parse_date,
                 continue
             try:
                 await member.add_roles(role, reason=f"Removal reverted by {issuer}")
-                given.append(role.name)
+                given.append(role.id)
             except discord.HTTPException:
                 failed.append(role.name)
         if not failed:
             del data[str(user_id)][tab]
             save_removed(data)
-        text = f"Roles given back: {', '.join(given) or 'none'}."
+        text = role_warning(added=given).strip() or "No roles were given back."
         if failed:
             text += f" I couldn't add: {', '.join(failed)}."
         return text
@@ -280,14 +290,14 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_change_tab, parse_date,
         for role in roles:
             try:
                 await member.remove_roles(role, reason=f"Removed from the roster by {issuer}")
-                removed.append(role.name)
+                removed.append(role.id)
                 taken.add(role.id)
             except discord.HTTPException:
                 failed.append(role.name)
         remember(user_id, tabs, taken)
-        text = f" Roles removed: {', '.join(removed)}." if removed else ""
+        text = role_warning(removed=removed)
         if failed:
-            text += (f" I couldn't remove: {', '.join(failed)}. "
+            text += (f"\nI couldn't remove: {', '.join(failed)}. "
                      "My role needs Manage Roles and must be above them.")
         return text
 
