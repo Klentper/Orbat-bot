@@ -619,6 +619,34 @@ async def revert_cmd(interaction: discord.Interaction, case_number: int):
         await interaction.followup.send(ROLE_FAILED, ephemeral=True)
 
 
+def can_repair(user: discord.abc.User) -> bool:
+    """Server owner, Ownership or Server Manager."""
+    if not isinstance(user, discord.Member):
+        return False
+    allowed = {ROLE_IDS["ownership"], ROLE_IDS["server_manager"]}
+    return user.guild.owner_id == user.id or any(r.id in allowed for r in user.roles)
+
+
+@bot.tree.command(name="repairorbat", description="Fix Strikes formulas, doubled IDs and KEY boxes")
+@app_commands.guild_only()
+async def repairorbat_cmd(interaction: discord.Interaction):
+    if not can_repair(interaction.user):
+        await interaction.response.send_message(
+            "Only **Ownership** or **Server Manager** can use this command.",
+            ephemeral=True,
+        )
+        return
+    await interaction.response.defer(thinking=True)
+    status, data = await post_to_sheet({"type": "repair"})
+    if not (status == 200 and isinstance(data, dict) and data.get("ok")):
+        await interaction.followup.send(sheet_error(status, data))
+    elif not data.get("repaired"):
+        await interaction.followup.send(
+            "The Apps Script isn't updated for `/repairorbat` yet.")
+    else:
+        await interaction.followup.send("✅ Orbat repaired.")
+
+
 record_loa, clear_loa = loa_requests.setup(
     bot,
     post_to_sheet=post_to_sheet,
