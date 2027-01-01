@@ -13,6 +13,7 @@ import loa_requests
 import orbat_check
 import punish_commands
 import roster_commands
+import trial_pings
 
 load_dotenv()
 
@@ -686,6 +687,15 @@ punish_commands.setup(
     parse_date=parse_date,
     staff_id=STAFF_ROLE_ID,
     mod_id=MOD_TEAM_ROLE_ID,
+)
+
+trial_pings.setup(
+    bot,
+    post_to_sheet=post_to_sheet,
+    split_messages=split_messages,
+    parse_date=parse_date,
+    timezone=TIMEZONE,
+    role_id=ROLE_IDS["management"],
 )
 
 bot.run(DISCORD_TOKEN)
