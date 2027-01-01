@@ -10,6 +10,7 @@ from pathlib import Path
 import discord
 from discord import app_commands
 
+import command_log
 from orbat_check import NORMAL_RANK_IDS, SECTION_ROLE_IDS, TRACKS, simple
 
 # Roles the bot took, per person and tab, so /revert can give them back.
@@ -221,8 +222,20 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_change_tab, parse_date,
         code, data = await post_to_sheet(payload)
         if succeeded(code, data) and "section" in data:
             text = f"Added {member.mention} to **{payload['tab']}**, {data['section']}."
-            return text + await give_roles(
+            role_text, given = await give_roles(
                 interaction.guild, member, payload["tab"], data["section"], interaction.user)
+            await command_log.record(
+                "/adduser", interaction.user, member.id,
+                {
+                    "Rank": data["section"], "Status": payload["status"],
+                    "Timezone": payload["timezone"], "Movement": payload["last_movement"],
+                    "Vouches": payload["vouches"], "Notes": payload["notes"],
+                },
+                added=given, tabs=[payload["tab"]],
+                undo={"type": "add_user", "user_id": member.id,
+                      "tab": payload["tab"], "roles": given},
+                needs="ownership" if "ownership" in data["section"].lower() else "")
+            return text + role_text
         if succeeded(code, data):
             return NOT_UPDATED
         error = data.get("error") if isinstance(data, dict) else None
@@ -265,12 +278,12 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_change_tab, parse_date,
         held = {r.id for r in member.roles}
         kind = blacklisted(held, tab)
         if kind:
-            return f"\n⚠️ They have the **{kind} blacklist** role, so no roles were given."
+            return f"\n⚠️ They have the **{kind} blacklist** role, so no roles were given.", []
         names = {r.id: r.name for r in guild.roles if not r.is_default()}
         wanted = roles_to_give(tab, section, names, staff_id, mod_id)
         if not wanted:
-            return "\nNo roles given: management roles are added by hand."
-        given, failed = [], []
+            return "\nNo roles given: management roles are added by hand.", []
+        given, given_ids, failed = [], [], []
         for role_id in wanted:
             role = guild.get_role(role_id)
             if role is None:
@@ -279,6 +292,7 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_change_tab, parse_date,
                 try:
                     await member.add_roles(role, reason=f"Added to the roster by {issuer}")
                     given.append(role.name)
+                    given_ids.append(role_id)
                 except discord.HTTPException:
                     failed.append(role.name)
         text = f"\nRoles given: {', '.join(given) or 'none, they already had them'}."
@@ -289,7 +303,7 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_change_tab, parse_date,
         if failed:
             text += (f"\n⚠️ I couldn't add: {', '.join(failed)}. "
                      "My role needs Manage Roles and must be above them.")
-        return text
+        return text, given_ids
 
     async def held_roles(guild, user_id: int, role_ids: set):
         """The member and which of these roles they have. (None, []) if they left."""
@@ -306,19 +320,19 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_change_tab, parse_date,
             entry[tab] = sorted(taken & roles_to_remove({tab}, set(), staff_id, mod_id))
         save_removed(data)
 
-    async def restore_roles(guild, user_id: int, tab: str, issuer) -> str:
+    async def restore_roles(guild, user_id: int, tab: str, issuer) -> tuple[str, list]:
         """Give back the roles taken when they were removed from this tab."""
         data = load_removed()
         role_ids = data.get(str(user_id), {}).get(tab)
         if not role_ids:
-            return "I have no record of roles taken, so check their roles by hand."
+            return "I have no record of roles taken, so check their roles by hand.", []
         try:
             member = await guild.fetch_member(user_id)
         except discord.NotFound:
-            return "They're not in the server, so no roles were given back."
+            return "They're not in the server, so no roles were given back.", []
         except discord.HTTPException:
-            return "I couldn't reach them, so give the roles back by hand."
-        given, failed = [], []
+            return "I couldn't reach them, so give the roles back by hand.", []
+        given, given_ids, failed = [], [], []
         for role_id in role_ids:
             role = guild.get_role(role_id)
             if role is None:
@@ -326,6 +340,7 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_change_tab, parse_date,
             try:
                 await member.add_roles(role, reason=f"Removal reverted by {issuer}")
                 given.append(role.name)
+                given_ids.append(role_id)
             except discord.HTTPException:
                 failed.append(role.name)
         if not failed:
@@ -334,14 +349,14 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_change_tab, parse_date,
         text = f"Roles given back: {', '.join(given) or 'none'}."
         if failed:
             text += f" I couldn't add: {', '.join(failed)}."
-        return text
+        return text, given_ids
 
-    async def strip_roles(guild, user_id: int, role_ids: set, issuer, tabs: list) -> str:
+    async def strip_roles(guild, user_id: int, role_ids: set, issuer, tabs: list) -> tuple[str, list]:
         """Remove the roles one by one and describe what happened."""
         try:
             member, roles = await held_roles(guild, user_id, role_ids)
         except discord.HTTPException:
-            return " I couldn't check their roles, so remove those by hand."
+            return " I couldn't check their roles, so remove those by hand.", []
         removed, failed, taken = [], [], set()
         for role in roles:
             try:
@@ -355,14 +370,15 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_change_tab, parse_date,
         if failed:
             text += (f" I couldn't remove: {', '.join(failed)}. "
                      "My role needs Manage Roles and must be above them.")
-        return text
+        return text, sorted(taken)
 
     class ConfirmRemove(discord.ui.View):
-        def __init__(self, issuer_id: int, user_id: int, tabs: list):
+        def __init__(self, issuer_id: int, user_id: int, tabs: list, sections: list):
             super().__init__(timeout=60)
             self.issuer_id = issuer_id
             self.user_id = user_id
             self.tabs = tabs
+            self.sections = sections
             self.used = False
 
         async def interaction_check(self, interaction: discord.Interaction) -> bool:
@@ -387,6 +403,7 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_change_tab, parse_date,
             })
             if succeeded(code, data) and "removed" in data:
                 text = f"Removed {data['removed']} row(s) for ID `{self.user_id}`."
+                taken = []
                 # Look again, so roles still needed for another tab are kept.
                 found_code, found = await post_to_sheet(
                     {"type": "find_user", "user_id": str(self.user_id)})
@@ -394,15 +411,27 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_change_tab, parse_date,
                     text += " I couldn't check their other tabs, so no roles were removed."
                 elif data["removed"]:
                     remaining = {r["tab"] for r in found["rows"]}
-                    text += await strip_roles(
+                    role_text, taken = await strip_roles(
                         interaction.guild,
                         self.user_id,
                         roles_to_remove(set(self.tabs), remaining, staff_id, mod_id),
                         interaction.user,
                         self.tabs,
                     )
+                    text += role_text
                     if not remaining and not await clear_loa(interaction.guild_id, self.user_id):
                         text += " The LOA role could not be removed."
+                if data["removed"]:
+                    cases = data.get("cases") or []
+                    await command_log.record(
+                        "/removeuser", interaction.user, self.user_id,
+                        {"Rank": ", ".join(self.sections),
+                         "Rows removed": data["removed"]},
+                        removed=taken, tabs=self.tabs,
+                        undo={"type": "cases", "cases": cases, "give": taken}
+                        if cases else None,
+                        needs="ownership" if any(
+                            "ownership" in s.lower() for s in self.sections) else "")
             else:
                 text = f"Removal failed (status `{code}`). Check the sheet before retrying."
             await interaction.edit_original_response(
@@ -483,6 +512,27 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_change_tab, parse_date,
             listed = "Couldn't check"
         embed.add_field(name="Roles that will be removed", value=listed[:1024], inline=False)
         await interaction.followup.send(
-            embed=embed, view=ConfirmRemove(interaction.user.id, target_id, tabs))
+            embed=embed, view=ConfirmRemove(
+                interaction.user.id, target_id, tabs,
+                sorted({r["section"] for r in rows if r["section"]})))
 
+    async def reverse_add(interaction, undo: dict):
+        code, data = await post_to_sheet({
+            "type": "remove_user", "user_id": str(undo["user_id"]),
+            "tabs": [undo["tab"]], "issuer": str(interaction.user),
+        })
+        if not (succeeded(code, data) and data.get("removed")):
+            return False, f"Nothing was reversed: no row was removed (status `{code}`)."
+        take = list(undo["roles"])
+        code, found = await post_to_sheet(
+            {"type": "find_user", "user_id": str(undo["user_id"])})
+        if not succeeded(code, found) or found.get("rows"):
+            take = [r for r in take if r != staff_id]  # still needed elsewhere
+        text = f"Removed them from {undo['tab']} again."
+        text += await command_log.change_roles(
+            interaction.guild, undo["user_id"], take=take,
+            reason=f"Reversed by {interaction.user}")
+        return True, text.replace("Roles put back.", "Roles taken off.")
+
+    command_log.handlers["add_user"] = reverse_add
     return restore_roles
