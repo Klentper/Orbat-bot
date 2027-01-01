@@ -7,6 +7,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 import requests
+import info_command
 import loa_requests
 
 load_dotenv()
@@ -499,5 +500,7 @@ loa_requests.setup(
     mod_tab_denied=MOD_TAB_DENIED,
     is_ownership=is_ownership,
 )
+
+info_command.setup(bot, post_to_sheet=post_to_sheet, has_allowed_role=has_allowed_role)
 
 bot.run(DISCORD_TOKEN)
