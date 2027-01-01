@@ -97,13 +97,13 @@ def compare(rows: list, members: list, roles: dict, staff_id: int, mod_id: int) 
         f"<@{uid}>" for uid in sorted(on_mod_tab)
         if uid in held and mod_id not in held[uid]
     ]
+    any_staff = GENERAL_STAFF_IDS | {staff_id, mod_id}
     extra_role = [
         f"<@{uid}> has **{roles[rid]}** but isn't in that section"
         for rid, listed_here in in_section.items() if rid not in any_staff
         for uid, have in held.items() if rid in have and uid in listed and uid not in listed_here
     ]
 
-    any_staff = GENERAL_STAFF_IDS | {staff_id, mod_id}
     no_rank = [f"<@{uid}>" for uid, have in held.items()
                if have & any_staff and not have & RANK_IDS]
     wrong_strikes = []
