@@ -4,3 +4,5 @@ loa_state.tmp
 __pycache__/
 .local/
 .cache/
+removed_roles.json
+removed_roles.tmp
