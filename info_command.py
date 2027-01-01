@@ -49,7 +49,7 @@ def build_embeds(name: str, detail: str, records: list, strikes: list) -> list:
     return embeds
 
 
-def setup(bot, *, post_to_sheet, has_allowed_role):
+def setup(bot, *, post_to_sheet, has_allowed_role, info_role_ids):
     @bot.tree.command(name="info", description="Show a staff member's roster details")
     @app_commands.guild_only()
     @app_commands.describe(
@@ -64,8 +64,15 @@ def setup(bot, *, post_to_sheet, has_allowed_role):
         member: discord.Member | None = None,
         detail: app_commands.Choice[str] | None = None,
     ):
+        is_manager = has_allowed_role(interaction.user)
+        has_info_role = any(role.id in info_role_ids for role in interaction.user.roles)
+        if not (is_manager or has_info_role):
+            await interaction.response.send_message(
+                "You need the Staff or Mod Team role to use this command.", ephemeral=True
+            )
+            return
         target = member or interaction.user
-        if target.id != interaction.user.id and not has_allowed_role(interaction.user):
+        if target.id != interaction.user.id and not is_manager:
             await interaction.response.send_message(
                 "You can only look up your own details.", ephemeral=True
             )

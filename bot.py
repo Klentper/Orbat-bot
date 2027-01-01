@@ -501,6 +501,7 @@ loa_requests.setup(
     is_ownership=is_ownership,
 )
 
-info_command.setup(bot, post_to_sheet=post_to_sheet, has_allowed_role=has_allowed_role)
+info_command.setup(bot, post_to_sheet=post_to_sheet, has_allowed_role=has_allowed_role,
+                   info_role_ids={STAFF_ROLE_ID, MOD_TEAM_ROLE_ID})
 
 bot.run(DISCORD_TOKEN)
