@@ -30,7 +30,7 @@ def save_state(state: dict) -> None:
 
 def setup(bot, *, post_to_sheet, has_allowed_role, can_approve_over_14_days,
           parse_date, timezone, date_format, start_date_choices,
-          can_change_tab, mod_tab_denied, is_ownership):
+          can_change_tab, may_change_tab, mod_tab_denied, is_ownership):
     role_id = int(os.environ.get("LOA_ROLE_ID") or 1531329652386431056)
     channel_id = int(os.environ.get("LOA_REQUEST_CHANNEL_ID") or 1574132067976085697)
     state = load_state()
@@ -63,7 +63,7 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_approve_over_14_days,
             target = await interaction.guild.fetch_member(int(request["user_id"]))
         except discord.HTTPException:
             target = None
-        if not can_change_tab(interaction.user, request["tab"], target):
+        if not await may_change_tab(interaction.user, request["tab"], target):
             return mod_tab_denied
         if request.get("kind") == "extension":
             if needs_ownership(request) and not is_ownership(interaction.user):
@@ -127,6 +127,61 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_approve_over_14_days,
                     continue
                 save_state(state)
         return problems
+
+    async def remove_role(guild_id: int, user_id: int) -> bool:
+        """Take the LOA role off someone. False if Discord refused."""
+        guild = bot.get_guild(guild_id)
+        role = guild.get_role(role_id) if guild else None
+        if role is None:
+            return False
+        try:
+            member = await guild.fetch_member(user_id)
+            await member.remove_roles(role, reason="LOA removed")
+        except discord.NotFound:
+            pass  # no longer in the server
+        except discord.HTTPException:
+            return False
+        return True
+
+    async def record_loa(guild_id: int, user_id: int, start_date: str,
+                         end_date: str, tab: str | None) -> bool:
+        """Remember an LOA and give or schedule the role. False if the role failed."""
+        start, end = parse_date(start_date), parse_date(end_date)
+        ok = True
+        async with role_lock:
+            # A new LOA replaces an overlapping one recorded for the same tab.
+            replaced = [
+                e for e in state["roles"]
+                if e["user_id"] == user_id and e["guild_id"] == guild_id
+                and (tab in (None, "All") or e.get("tab") in (None, "All", tab))
+                and parse_date(e["start_date"]) <= end
+                and parse_date(e["end_date"]) >= start
+            ]
+            for entry in replaced:
+                state["roles"].remove(entry)
+            if end >= today():
+                state["roles"].append({
+                    "guild_id": guild_id, "user_id": user_id, "role_id": role_id,
+                    "start_date": start_date, "end_date": end_date,
+                    "tab": tab, "granted": False,
+                })
+            if any(e["granted"] for e in replaced) and not start <= today() <= end:
+                ok = await remove_role(guild_id, user_id)
+            save_state(state)
+        problems = await sync_roles()
+        return ok and not any(f"<@{user_id}>" in p for p in problems)
+
+    async def clear_loa(guild_id: int, user_id: int) -> bool:
+        """Remove the role and forget every recorded or scheduled LOA."""
+        async with role_lock:
+            if not await remove_role(guild_id, user_id):
+                return False
+            state["roles"] = [
+                e for e in state["roles"]
+                if not (e["user_id"] == user_id and e["guild_id"] == guild_id)
+            ]
+            save_state(state)
+        return True
 
     class RequestView(discord.ui.View):
         def __init__(self):
@@ -235,22 +290,18 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_approve_over_14_days,
 
                 if extension:
                     entry["end_date"] = request["end_date"]
-                else:
-                    state["roles"].append({
-                        "guild_id": interaction.guild_id,
-                        "user_id": int(request["user_id"]),
-                        "role_id": role_id,
-                        "start_date": request["start_date"],
-                        "end_date": request["end_date"],
-                        "tab": request["tab"],
-                        "granted": False,
-                    })
+                    save_state(state)
                 await self.finish(interaction, key, approved=True)
-                problems = await sync_roles()
-                if problems:
+                if extension:
+                    role_ok = not await sync_roles()
+                else:
+                    role_ok = await record_loa(
+                        interaction.guild_id, int(request["user_id"]),
+                        request["start_date"], request["end_date"], request["tab"])
+                if not role_ok:
                     await tell(
-                        "Logged, but a role could not be updated: " + ", ".join(problems)
-                        + ". Check that the bot has Manage Roles and is above the LOA role."
+                        "Logged, but the role could not be updated. Check that the bot "
+                        "has Manage Roles and is above the LOA role."
                     )
             finally:
                 busy.discard(key)
@@ -494,3 +545,4 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_approve_over_14_days,
         role_timer.start()
 
     bot.setup_hook = setup_hook
+    return record_loa, clear_loa
