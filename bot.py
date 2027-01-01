@@ -511,7 +511,7 @@ async def revert_cmd(interaction: discord.Interaction, case_number: int):
     await interaction.response.defer(thinking=True)
 
     log_status, log_data = await post_to_sheet(
-        {"type": "logs", "limit": 25, "target": None, "action": None}
+        {"type": "logs", "limit": 1000, "target": None, "action": None}
     )
     if not (log_status == 200 and isinstance(log_data, dict) and log_data.get("ok")):
         await interaction.followup.send(
@@ -533,6 +533,12 @@ async def revert_cmd(interaction: discord.Interaction, case_number: int):
             and not is_ownership(interaction.user)):
         await interaction.followup.send(
             "Only **Ownership** or the server owner can restore someone to that section."
+        )
+        return
+    if case.get("action") in ("STRIKE", "BLACKLIST", "ADD_USER"):
+        await interaction.followup.send(
+            "That case can't be reverted. Delete the strike or blacklist row on the "
+            "sheet, or use `/removeuser` for an added person."
         )
         return
     if not can_change_tab(interaction.user, case_tab):

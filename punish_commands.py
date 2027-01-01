@@ -226,12 +226,17 @@ def setup(bot, *, post_to_sheet, has_allowed_role, is_ownership, can_mod_blackli
                 try:
                     await member.add_roles(guild.get_role(role_id) or discord.Object(role_id),
                                            reason=f"{self.kind} blacklist")
-                    if self.days:
-                        async with lock:
+                    async with lock:
+                        # A new one replaces any earlier expiry for this role.
+                        state["blacklists"] = [
+                            e for e in state["blacklists"]
+                            if (e["guild_id"], e["user_id"], e["role_id"])
+                            != (guild.id, self.user_id, role_id)]
+                        if self.days:
                             state["blacklists"].append({
                                 "guild_id": guild.id, "user_id": self.user_id,
                                 "role_id": role_id, "end": data["end"]})
-                            save_state(state)
+                        save_state(state)
                 except discord.HTTPException:
                     failed.append("the blacklist role (not added)")
                 if failed:
