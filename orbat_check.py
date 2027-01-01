@@ -69,6 +69,11 @@ def compare(rows: list, members: list, roles: dict, staff_id: int, mod_id: int) 
         name = re.sub(r"([\\*_~`|>])", r"\\\1", name)
         return f"**{name}** (`{user.get('username') or '?'}`, ID `{uid}`)"
 
+    by_username = {
+        m["user"]["username"].lower(): uid
+        for uid, m in people.items() if m["user"].get("username")
+    }
+    wrong_id = []
     listed, on_mod_tab = set(), set()
     no_id, gone, no_staff, wrong_rank = [], [], [], []
     in_section: dict[int, set] = {}  # role ID -> people listed in that section
@@ -82,11 +87,18 @@ def compare(rows: list, members: list, roles: dict, staff_id: int, mod_id: int) 
         username = row["username"].strip()
         digits = re.sub(r"\D", "", row["discord_id"])
         where = f"{row['tab']} / {row['section'] or 'no section'}"
-        if not digits:
+        uid = int(digits) if digits else None
+        if uid not in people:
+            # Fall back to the username, so a mistyped ID doesn't hide someone.
+            found = by_username.get(username.lower().lstrip("@"))
+            if found is not None:
+                uid = found
+                wrong_id.append(
+                    f"{who(uid)} ({where}): sheet has `{digits or 'no ID'}`")
+        if uid is None:
             if username.lower() not in EMPTY_NAMES:
                 no_id.append(f"{username} ({where})")
             continue
-        uid = int(digits)
         listed.add(uid)
         if "strikes" in row:
             count = re.search(r"\d+", str(row["strikes"]))
@@ -154,6 +166,7 @@ def compare(rows: list, members: list, roles: dict, staff_id: int, mod_id: int) 
 
     report = []
     for title, entries in (
+        ("Wrong or missing Discord ID on the orbat (matched by username)", wrong_id),
         ("Have Staff/Mod Team but aren't on the orbat", not_listed),
         ("On the orbat but left the server", gone),
         ("On the orbat without Staff or Mod Team", no_staff),
