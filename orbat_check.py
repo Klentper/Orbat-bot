@@ -9,6 +9,19 @@ from discord import app_commands
 # SECTION_ROLES = {"Managers": "Community Manager"}
 SECTION_ROLES: dict[str, str] = {}
 
+# Section names (as simple() writes them) with a known role ID.
+SECTION_ROLE_IDS = {
+    name: role_id
+    for role_id, names in {
+        1555120258984190013: ("headofmod", "headofmoderation", "headmod", "headmoderator"),
+        1555119768502018098: ("seniormod", "seniormoderator"),
+        1555119495993892985: ("moderator", "mod"),
+        1555117868943806484: ("trialmoderator", "trialmod"),
+        1528023029710590042: ("promotermanager",),
+    }.items()
+    for name in names
+}
+
 EMPTY_NAMES = {"", "n/a", "na", "-", "vacant", "tba"}
 
 
@@ -40,7 +53,9 @@ def compare(rows: list, members: list, roles: dict, staff_id: int, mod_id: int) 
         if row["tab"] == "Moderators":
             on_mod_tab.add(uid)
         wanted = SECTION_ROLES.get(row["section"], row["section"])
-        role_id = by_name.get(simple(wanted)) if simple(wanted) else None
+        role_id = SECTION_ROLE_IDS.get(simple(wanted))
+        if role_id not in roles:
+            role_id = by_name.get(simple(wanted)) if simple(wanted) else None
         if role_id is None:
             unmatched.add(where)
         else:
