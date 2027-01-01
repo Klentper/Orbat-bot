@@ -9,6 +9,7 @@ from discord.ext import commands
 import requests
 import info_command
 import loa_requests
+import roster_commands
 
 load_dotenv()
 
@@ -503,5 +504,16 @@ loa_requests.setup(
 
 info_command.setup(bot, post_to_sheet=post_to_sheet, has_allowed_role=has_allowed_role,
                    info_role_ids={STAFF_ROLE_ID, MOD_TEAM_ROLE_ID})
+
+roster_commands.setup(
+    bot,
+    post_to_sheet=post_to_sheet,
+    has_allowed_role=has_allowed_role,
+    can_change_tab=can_change_tab,
+    parse_date=parse_date,
+    today_date=today_date,
+    date_format=DATE_FORMAT,
+    start_date_choices=start_date_choices,
+)
 
 bot.run(DISCORD_TOKEN)
