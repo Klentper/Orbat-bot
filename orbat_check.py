@@ -48,7 +48,7 @@ RANK_LEVELS = {
     for track, names in TRACKS.items() for level, name in enumerate(names)
 }
 
-# Owners are left out of the check completely.
+# Owners only need to be in an Ownership section. Nothing else is checked for them.
 OWNER_IDS = {992754375611142165, 1034938260834750565}
 
 # A section called just "Managers" accepts that tab's manager role or Head Manager.
@@ -77,18 +77,8 @@ def compare(rows: list, members: list, roles: dict, staff_id: int, mod_id: int) 
         name = re.sub(r"([\\*_~`|>])", r"\\\1", name)
         return f"**{name}** (`{user.get('username') or '?'}`, ID `{uid}`)"
 
-    # Usernames first. A display name or nickname only counts if one person has it.
-    aliases: dict[str, set] = {}
-    for uid, m in people.items():
-        for name in (m.get("nick"), m["user"].get("global_name")):
-            if name:
-                aliases.setdefault(name.strip().lower(), set()).add(uid)
-    by_username = {name: next(iter(ids)) for name, ids in aliases.items() if len(ids) == 1}
-    by_username.update({
-        m["user"]["username"].lower(): uid
-        for uid, m in people.items() if m["user"].get("username")
-    })
-    wrong_id = []
+    row_ids: dict[str, str] = {}  # username on the sheet -> ID on that row
+    owners_listed = set()
     listed = set()
     no_id, gone, wrong_rank = [], [], []
     in_section: dict[int, set] = {}  # role ID -> people listed in that section
@@ -103,18 +93,15 @@ def compare(rows: list, members: list, roles: dict, staff_id: int, mod_id: int) 
         digits = re.sub(r"\D", "", row["discord_id"])
         where = f"{row['tab']} / {row['section'] or 'no section'}"
         uid = int(digits) if digits else None
-        if uid not in people:
-            # Fall back to the username, so a mistyped ID doesn't hide someone.
-            found = by_username.get(username.lower().lstrip("@"))
-            if found is not None and found not in OWNER_IDS:
-                uid = found
-                wrong_id.append(
-                    f"{who(uid)} ({where}): sheet has `{digits or 'no ID'}`")
+        if username:
+            row_ids[username.lower().lstrip("@")] = digits
         if uid is None:
             if username.lower() not in EMPTY_NAMES:
                 no_id.append(f"{username} ({where})")
             continue
         if uid in OWNER_IDS:
+            if "ownership" in simple(row["section"]):
+                owners_listed.add(uid)
             continue
         listed.add(uid)
         if "strikes" in row:
@@ -149,7 +136,15 @@ def compare(rows: list, members: list, roles: dict, staff_id: int, mod_id: int) 
             wrong_rank.append(f"{who(uid)} is in {where} without the {needed} role")
 
     ranked = {uid for uid, have in held.items() if have & RANK_IDS}
-    not_listed = [who(uid) for uid in sorted(ranked - listed - OWNER_IDS)]
+    not_listed = []
+    for uid in sorted(ranked - listed - OWNER_IDS):
+        username = people[uid]["user"].get("username", "").lower()
+        hint = ""
+        if username in row_ids:
+            sheet_id = row_ids[username] or "no ID"
+            hint = f": a row has this username but `{sheet_id}` as the ID"
+        not_listed.append(who(uid) + hint)
+    owners_missing = [who(uid) for uid in sorted((OWNER_IDS & people.keys()) - owners_listed)]
 
     def covered(uid: int, role_id: int) -> bool:
         if uid in top:
@@ -179,7 +174,7 @@ def compare(rows: list, members: list, roles: dict, staff_id: int, mod_id: int) 
 
     report = []
     for title, entries in (
-        ("Wrong or missing Discord ID on the orbat (matched by username)", wrong_id),
+        ("Owners missing from the Ownership section", owners_missing),
         ("Have a rank role but aren't on the orbat", not_listed),
         ("On the orbat but left the server", gone),
         ("Missing the role for their section", wrong_rank),
