@@ -48,6 +48,14 @@ RANK_LEVELS = {
     for track, names in TRACKS.items() for level, name in enumerate(names)
 }
 
+# Owners are left out of the check completely.
+OWNER_IDS = {992754375611142165, 1034938260834750565}
+
+# A section called just "Managers" accepts that tab's manager role or Head Manager.
+MANAGER_ROLES = {
+    "Servicers": "servicermanager", "Promoters": "promotermanager", "Moderators": "headofmod",
+}
+
 EMPTY_NAMES = {"", "n/a", "na", "-", "vacant", "tba"}
 
 
@@ -69,13 +77,20 @@ def compare(rows: list, members: list, roles: dict, staff_id: int, mod_id: int) 
         name = re.sub(r"([\\*_~`|>])", r"\\\1", name)
         return f"**{name}** (`{user.get('username') or '?'}`, ID `{uid}`)"
 
-    by_username = {
+    # Usernames first. A display name or nickname only counts if one person has it.
+    aliases: dict[str, set] = {}
+    for uid, m in people.items():
+        for name in (m.get("nick"), m["user"].get("global_name")):
+            if name:
+                aliases.setdefault(name.strip().lower(), set()).add(uid)
+    by_username = {name: next(iter(ids)) for name, ids in aliases.items() if len(ids) == 1}
+    by_username.update({
         m["user"]["username"].lower(): uid
         for uid, m in people.items() if m["user"].get("username")
-    }
+    })
     wrong_id = []
-    listed, on_mod_tab = set(), set()
-    no_id, gone, no_staff, wrong_rank = [], [], [], []
+    listed = set()
+    no_id, gone, wrong_rank = [], [], []
     in_section: dict[int, set] = {}  # role ID -> people listed in that section
     unmatched = set()
     top = set()  # Ownership and Head Manager need no other rows
@@ -91,7 +106,7 @@ def compare(rows: list, members: list, roles: dict, staff_id: int, mod_id: int) 
         if uid not in people:
             # Fall back to the username, so a mistyped ID doesn't hide someone.
             found = by_username.get(username.lower().lstrip("@"))
-            if found is not None:
+            if found is not None and found not in OWNER_IDS:
                 uid = found
                 wrong_id.append(
                     f"{who(uid)} ({where}): sheet has `{digits or 'no ID'}`")
@@ -99,12 +114,12 @@ def compare(rows: list, members: list, roles: dict, staff_id: int, mod_id: int) 
             if username.lower() not in EMPTY_NAMES:
                 no_id.append(f"{username} ({where})")
             continue
+        if uid in OWNER_IDS:
+            continue
         listed.add(uid)
         if "strikes" in row:
             count = re.search(r"\d+", str(row["strikes"]))
             strikes[uid] = max(strikes.get(uid, 0), min(int(count.group()), 3) if count else 0)
-        if row["tab"] == "Moderators":
-            on_mod_tab.add(uid)
         wanted = SECTION_ROLES.get(row["section"], row["section"])
         section = simple(wanted)
         if "ownership" in section or section == "headmanager":
@@ -114,31 +129,28 @@ def compare(rows: list, members: list, roles: dict, staff_id: int, mod_id: int) 
             rank = (row["tab"], 99)  # a manager section covers its whole tab
         if rank is not None:
             highest[uid, rank[0]] = max(highest.get((uid, rank[0]), -1), rank[1])
-        role_id = SECTION_ROLE_IDS.get(simple(wanted))
-        if role_id not in roles:
-            role_id = by_name.get(simple(wanted)) if simple(wanted) else None
-        if role_id is None:
-            unmatched.add(where)
+        if section == "manager" and row["tab"] in MANAGER_ROLES:
+            names = (MANAGER_ROLES[row["tab"]], "headmanager")
+            wanted_ids = [SECTION_ROLE_IDS[n] for n in names]
         else:
-            in_section.setdefault(role_id, set()).add(uid)
+            wanted_ids = [SECTION_ROLE_IDS.get(section)]
+        wanted_ids = [rid for rid in wanted_ids if rid in roles]
+        if not wanted_ids and section in by_name:
+            wanted_ids = [by_name[section]]
+        if not wanted_ids:
+            unmatched.add(where)
+        for rid in wanted_ids:
+            in_section.setdefault(rid, set()).add(uid)
         if uid not in people:
             gone.append(f"{username or '?'}, ID `{uid}` ({where})")
             continue
-        if not held[uid] & {staff_id, mod_id}:
-            no_staff.append(f"{who(uid)} ({where})")
-        if role_id is not None and role_id not in held[uid]:
-            wrong_rank.append(f"{who(uid)} is in {where} without the **{roles[role_id]}** role")
+        if wanted_ids and not held[uid] & set(wanted_ids):
+            needed = " or ".join(f"**{roles[rid]}**" for rid in wanted_ids)
+            wrong_rank.append(f"{who(uid)} is in {where} without the {needed} role")
 
-    staff = {uid for uid, have in held.items() if have & {staff_id, mod_id}}
-    not_listed = [who(uid) for uid in sorted(staff - listed)]
-    mod_missing = [
-        who(uid) for uid, have in held.items()
-        if mod_id in have and uid in listed and uid not in on_mod_tab and uid not in top
-    ]
-    mod_extra = [
-        who(uid) for uid in sorted(on_mod_tab)
-        if uid in held and mod_id not in held[uid]
-    ]
+    ranked = {uid for uid, have in held.items() if have & RANK_IDS}
+    not_listed = [who(uid) for uid in sorted(ranked - listed - OWNER_IDS)]
+
     def covered(uid: int, role_id: int) -> bool:
         if uid in top:
             return True
@@ -155,7 +167,8 @@ def compare(rows: list, members: list, roles: dict, staff_id: int, mod_id: int) 
     ]
 
     no_rank = [who(uid) for uid, have in held.items()
-               if have & any_staff and not have & RANK_IDS and uid not in top]
+               if have & any_staff and not have & RANK_IDS
+               and uid not in top and uid not in OWNER_IDS]
     wrong_strikes = []
     for uid, on_sheet in strikes.items():
         if uid not in held:
@@ -167,11 +180,8 @@ def compare(rows: list, members: list, roles: dict, staff_id: int, mod_id: int) 
     report = []
     for title, entries in (
         ("Wrong or missing Discord ID on the orbat (matched by username)", wrong_id),
-        ("Have Staff/Mod Team but aren't on the orbat", not_listed),
+        ("Have a rank role but aren't on the orbat", not_listed),
         ("On the orbat but left the server", gone),
-        ("On the orbat without Staff or Mod Team", no_staff),
-        ("Mod Team role but not on the Moderators tab", mod_missing),
-        ("On the Moderators tab without the Mod Team role", mod_extra),
         ("Missing the role for their section", wrong_rank),
         ("Have a rank role for another section", extra_role),
         ("Staff without any rank role", no_rank),
