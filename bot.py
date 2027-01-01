@@ -603,6 +603,8 @@ roster_commands.setup(
     start_date_choices=start_date_choices,
     clear_loa=clear_loa,
     is_ownership=is_ownership,
+    staff_id=STAFF_ROLE_ID,
+    mod_id=MOD_TEAM_ROLE_ID,
 )
 
 orbat_check.setup(
