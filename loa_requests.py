@@ -504,7 +504,7 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_approve_over_14_days,
         save_state(state)
         await reply("Your extension request was sent.")
 
-    @bot.tree.command(name="loaend", description="End someone's LOA role early (does not edit the sheet)")
+    @bot.tree.command(name="loaend", description="End someone's LOA early, on the sheet too")
     @app_commands.guild_only()
     async def loaend(interaction: discord.Interaction, member: discord.Member):
         if not has_allowed_role(interaction.user):
@@ -512,22 +512,29 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_approve_over_14_days,
                 "You don't have permission to use this command.", ephemeral=True)
             return
         await interaction.response.defer(ephemeral=True)
-        async with role_lock:
-            mine = [e for e in state["roles"]
-                    if e["user_id"] == member.id and e["guild_id"] == interaction.guild_id]
-            role = interaction.guild.get_role(role_id)
-            try:
-                if role:
-                    await member.remove_roles(role, reason=f"LOA ended by {interaction.user}")
-            except discord.HTTPException:
-                await interaction.followup.send("I couldn't remove the role.", ephemeral=True)
-                return
-            for entry in mine:
-                state["roles"].remove(entry)
-            save_state(state)
-        await interaction.followup.send(
-            f"Removed the LOA role from {member.mention}. The sheet was not changed.",
-            ephemeral=True)
+
+        async def reply(text):
+            await interaction.followup.send(text, ephemeral=True)
+
+        if not await may_change_tab(interaction.user, None, member):
+            await reply(mod_tab_denied)
+            return
+        status, data = await post_to_sheet({
+            "type": "loa_end",
+            "user_id": str(member.id),
+            "issuer": str(interaction.user),
+        })
+        if not (status == 200 and isinstance(data, dict) and data.get("ok")):
+            await reply(f"Couldn't update the sheet (status `{status}`), so nothing was changed.")
+            return
+        if "ended" not in data:
+            await reply("The Apps Script isn't updated for `/loaend` yet, so nothing was changed.")
+            return
+        sheet = (f"Ended {data['ended']} LOA row(s) on the sheet."
+                 if data["ended"] else "No current LOA was found on the sheet.")
+        role = ("The LOA role is removed." if await clear_loa(interaction.guild_id, member.id)
+                else "I couldn't remove the LOA role.")
+        await reply(f"{member.mention}: {sheet} {role}")
 
     @tasks.loop(minutes=10)
     async def role_timer():

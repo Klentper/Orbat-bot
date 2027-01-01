@@ -6,3 +6,5 @@ __pycache__/
 .cache/
 removed_roles.json
 removed_roles.tmp
+punish_state.json
+punish_state.tmp
