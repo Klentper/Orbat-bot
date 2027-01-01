@@ -633,7 +633,6 @@ restore_roles = roster_commands.setup(
 orbat_check.setup(
     bot,
     post_to_sheet=post_to_sheet,
-    split_messages=split_messages,
     staff_id=STAFF_ROLE_ID,
     mod_id=MOD_TEAM_ROLE_ID,
 )

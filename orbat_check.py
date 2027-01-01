@@ -190,7 +190,56 @@ def compare(rows: list, members: list, roles: dict, staff_id: int, mod_id: int) 
     return report
 
 
-def setup(bot, *, post_to_sheet, split_messages, staff_id, mod_id):
+GARNET = 0x73121F
+
+# Title used by compare() -> (heading on the box, what to do about it)
+PAGES = {
+    "Owners missing from the Ownership section": (
+        "👑 Owners not listed", "Add them to an Ownership section."),
+    "Have a rank role but aren't on the orbat": (
+        "➕ Missing from the orbat", "They have a rank role but no row. Add them with /adduser."),
+    "On the orbat but left the server": (
+        "🚪 Left the server", "Still on the orbat. Remove them with /removeuser."),
+    "Missing the role for their section": (
+        "🎭 Role missing", "Listed in a section but without its role."),
+    "Have a rank role for another section": (
+        "🔀 Extra rank role", "They hold a role for a section they aren't listed in."),
+    "Staff without any rank role": (
+        "❔ Staff with no rank", "They have a staff role but no rank role."),
+    "Strikes don't match": (
+        "⚠️ Strikes don't match", "The sheet and the strike role disagree."),
+    "Rows with no Discord ID": (
+        "🆔 No Discord ID", "Type their ID into the row, or they can't be checked."),
+    "Ranks not checked (no role with this name)": (
+        "🔧 Sections not checked", "The bot doesn't know which role these need."),
+}
+
+
+def pages(report: list, limit: int = 3500) -> list:
+    """Turn compare() lines into (heading, text) boxes, splitting long lists."""
+    groups = []
+    for line in report:
+        header = re.fullmatch(r"\*\*(.+)\*\* \((\d+)\)", line)
+        if header and header.group(1) in PAGES:
+            groups.append((header.group(1), header.group(2), []))
+        elif groups:
+            groups[-1][2].append(line)
+    boxes = []
+    for title, count, lines in groups:
+        heading, explanation = PAGES[title]
+        chunks = [f"*{explanation}*\n"]
+        for line in lines:
+            line = line[:500]
+            if len(chunks[-1]) + len(line) + 1 > limit:
+                chunks.append("")
+            chunks[-1] += "\n" + line
+        for number, text in enumerate(chunks):
+            more = " (continued)" if number else ""
+            boxes.append((f"{heading} · {count}{more}", text))
+    return boxes
+
+
+def setup(bot, *, post_to_sheet, staff_id, mod_id):
     async def all_members(guild_id: int) -> list:
         """Ask Discord for every member, 1000 at a time."""
         members, after = [], None
@@ -233,5 +282,21 @@ def setup(bot, *, post_to_sheet, split_messages, staff_id, mod_id):
 
         roles = {r.id: r.name for r in interaction.guild.roles if not r.is_default()}
         report = compare(data["rows"], members, roles, staff_id, mod_id)
-        for message in split_messages(report or ["✅ The orbat matches Discord."]):
-            await reply(message)
+        boxes = pages(report)
+        if not boxes:
+            await interaction.followup.send(embed=discord.Embed(
+                title="✅ Orbat check", description="The orbat matches Discord.", colour=GARNET))
+            return
+        summary = "\n".join(
+            f"{heading}" for heading, _ in boxes if not heading.endswith("(continued)"))
+        boxes.insert(0, ("📋 Orbat check: summary", summary))
+        # Discord allows 10 boxes and 6000 characters in one message.
+        batch, size = [], 0
+        for heading, text in boxes:
+            length = len(heading) + len(text)
+            if batch and (len(batch) == 10 or size + length > 5800):
+                await interaction.followup.send(embeds=batch)
+                batch, size = [], 0
+            batch.append(discord.Embed(title=heading, description=text, colour=GARNET))
+            size += length
+        await interaction.followup.send(embeds=batch)
