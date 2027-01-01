@@ -150,7 +150,12 @@ def compare(rows: list, members: list, roles: dict, staff_id: int, mod_id: int,
             in_section.setdefault(rid, set()).add(uid)
             if where not in section_of.setdefault(rid, []):
                 section_of[rid].append(where)
-        if wanted_ids and not held[uid] & set(wanted_ids):
+        # A higher role in the same track (manager roles too) is enough.
+        above = 1562419160770678936 in held[uid] or (
+            rank is not None and any(
+                RANK_LEVELS[r][0] == rank[0] and RANK_LEVELS[r][1] > rank[1]
+                for r in held[uid] if r in RANK_LEVELS))
+        if wanted_ids and not above and not held[uid] & set(wanted_ids):
             needed = " or ".join(f"**{roles[rid]}**" for rid in wanted_ids)
             wrong_rank.append(f"{who(uid)} needs {needed} ({where})")
 
