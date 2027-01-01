@@ -157,7 +157,9 @@ def compare(rows: list, members: list, roles: dict, staff_id: int, mod_id: int,
                 for r in held[uid] if r in RANK_LEVELS))
         if wanted_ids and not above and not held[uid] & set(wanted_ids):
             needed = " or ".join(f"**{roles[rid]}**" for rid in wanted_ids)
-            wrong_rank.append(f"{who(uid)} needs {needed} ({where})")
+            wrong_rank.append(
+                f"{who(uid)} is on the **{row['tab']}** tab under "
+                f"{row['section'] or 'no section'}, but has no {needed} role")
 
     def belongs(rid: int) -> str:
         """Where on the orbat someone with this role should be."""
@@ -251,7 +253,8 @@ PAGES = {
     "Owners missing from the Ownership section": ("👑 Owners not listed", "Add to Ownership."),
     "Have a rank role but aren't on the orbat": ("➕ Not on orbat", "Add with /adduser."),
     "On the orbat but left the server": ("🚪 Left server", "Remove with /removeuser."),
-    "Missing the role for their section": ("🎭 Missing role", "Give the role."),
+    "Missing the role for their section": (
+        "🎭 Missing role", "Give the role, or remove their row if they shouldn't be on that tab."),
     "Have a rank role for another section": ("🔀 Extra role", "Remove the role or add them there."),
     "Staff without any rank role": ("❔ No rank", "Give a rank role."),
     "Strikes don't match": ("⚠️ Strikes", "Fix the role or the sheet."),
