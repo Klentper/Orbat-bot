@@ -1,13 +1,33 @@
 """/adduser and /removeuser: add or remove rows on the roster sheet."""
 
 import asyncio
+import json
+import os
 import re
 import time
+from pathlib import Path
 
 import discord
 from discord import app_commands
 
 from orbat_check import SECTION_ROLE_IDS, TRACKS
+
+# Roles the bot took, per person and tab, so /revert can give them back.
+REMOVED_FILE = Path(__file__).with_name("removed_roles.json")
+
+
+def load_removed() -> dict:
+    try:
+        return json.loads(REMOVED_FILE.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+
+
+def save_removed(data: dict) -> None:
+    tmp = REMOVED_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    os.replace(tmp, REMOVED_FILE)
+
 
 # Removed along with that tab, besides its rank roles.
 SERVICER_STAFF_ID = 1565995330821038181
@@ -152,19 +172,58 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_change_tab, parse_date,
             return None, []
         return member, [r for r in member.roles if r.id in role_ids]
 
-    async def strip_roles(guild, user_id: int, role_ids: set, issuer) -> str:
+    def remember(user_id: int, tabs: list, taken: set) -> None:
+        data = load_removed()
+        entry = data.setdefault(str(user_id), {})
+        for tab in tabs:
+            entry[tab] = sorted(taken & roles_to_remove({tab}, set(), staff_id, mod_id))
+        save_removed(data)
+
+    async def restore_roles(guild, user_id: int, tab: str, issuer) -> str:
+        """Give back the roles taken when they were removed from this tab."""
+        data = load_removed()
+        role_ids = data.get(str(user_id), {}).get(tab)
+        if not role_ids:
+            return "I have no record of roles taken, so check their roles by hand."
+        try:
+            member = await guild.fetch_member(user_id)
+        except discord.NotFound:
+            return "They're not in the server, so no roles were given back."
+        except discord.HTTPException:
+            return "I couldn't reach them, so give the roles back by hand."
+        given, failed = [], []
+        for role_id in role_ids:
+            role = guild.get_role(role_id)
+            if role is None:
+                continue
+            try:
+                await member.add_roles(role, reason=f"Removal reverted by {issuer}")
+                given.append(role.name)
+            except discord.HTTPException:
+                failed.append(role.name)
+        if not failed:
+            del data[str(user_id)][tab]
+            save_removed(data)
+        text = f"Roles given back: {', '.join(given) or 'none'}."
+        if failed:
+            text += f" I couldn't add: {', '.join(failed)}."
+        return text
+
+    async def strip_roles(guild, user_id: int, role_ids: set, issuer, tabs: list) -> str:
         """Remove the roles one by one and describe what happened."""
         try:
             member, roles = await held_roles(guild, user_id, role_ids)
         except discord.HTTPException:
             return " I couldn't check their roles, so remove those by hand."
-        removed, failed = [], []
+        removed, failed, taken = [], [], set()
         for role in roles:
             try:
                 await member.remove_roles(role, reason=f"Removed from the roster by {issuer}")
                 removed.append(role.name)
+                taken.add(role.id)
             except discord.HTTPException:
                 failed.append(role.name)
+        remember(user_id, tabs, taken)
         text = f" Roles removed: {', '.join(removed)}." if removed else ""
         if failed:
             text += (f" I couldn't remove: {', '.join(failed)}. "
@@ -213,6 +272,7 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_change_tab, parse_date,
                         self.user_id,
                         roles_to_remove(set(self.tabs), remaining, staff_id, mod_id),
                         interaction.user,
+                        self.tabs,
                     )
                     if not remaining and not await clear_loa(interaction.guild_id, self.user_id):
                         text += " The LOA role could not be removed."
@@ -297,3 +357,5 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_change_tab, parse_date,
         embed.add_field(name="Roles to remove", value=listed[:1024], inline=False)
         await interaction.followup.send(
             embed=embed, view=ConfirmRemove(interaction.user.id, target_id, tabs))
+
+    return restore_roles

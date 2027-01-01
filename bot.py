@@ -516,14 +516,23 @@ async def revert_cmd(interaction: discord.Interaction, case_number: int):
             "Could not check which tab that case belongs to, so nothing was reverted."
         )
         return
-    case_tab = next(
+    case = next(
         (
-            item.get("tab")
+            item
             for item in log_data.get("logs", [])
             if str(item.get("caseNumber")) == str(case_number)
         ),
-        None,
+        {},
     )
+    # Roster cases are logged as, for example, "Servicers (roster)".
+    case_tab = str(case.get("tab") or "").removesuffix(" (roster)") or None
+    removed_from = str(case.get("reason") or "").split(":")[0].lower()
+    if (case.get("action") == "REMOVE_USER" and "ownership" in removed_from
+            and not is_ownership(interaction.user)):
+        await interaction.followup.send(
+            "Only **Ownership** or the server owner can restore someone to that section."
+        )
+        return
     if not can_change_tab(interaction.user, case_tab):
         await interaction.followup.send(
             "Only **Head of Mod**, **Ownership** or the server owner can revert "
@@ -551,6 +560,12 @@ async def revert_cmd(interaction: discord.Interaction, case_number: int):
         f"Reverted **Case #{data.get('revertedCase', case_number)}** "
         f"(logged as **Case #{data.get('newCase', 'N/A')}**)."
     )
+
+    if data.get("restored") and interaction.guild is not None:
+        restored_id = "".join(ch for ch in str(data.get("discordId", "")) if ch.isdigit())
+        if restored_id:
+            await interaction.followup.send(await restore_roles(
+                interaction.guild, int(restored_id), case_tab, interaction.user))
 
     # Make the role match the dates that were just restored on the sheet.
     user_id = "".join(ch for ch in str(data.get("discordId", "")) if ch.isdigit())
@@ -592,7 +607,7 @@ record_loa, clear_loa = loa_requests.setup(
 info_command.setup(bot, post_to_sheet=post_to_sheet, has_allowed_role=has_allowed_role,
                    info_role_ids={STAFF_ROLE_ID, MOD_TEAM_ROLE_ID})
 
-roster_commands.setup(
+restore_roles = roster_commands.setup(
     bot,
     post_to_sheet=post_to_sheet,
     has_allowed_role=has_allowed_role,
