@@ -45,7 +45,7 @@ def ended_trials(rows: list, today, parse_date) -> dict:
 
 
 def setup(bot, *, post_to_sheet, split_messages, parse_date, timezone, role_id):
-    channel_id = int(os.environ.get("TRIAL_PING_CHANNEL_ID") or 1530857902779269187)
+    channel_id = int(os.environ.get("TRIAL_PING_CHANNEL_ID") or 1560593603192160286)
     pinged = load_pinged()
 
     async def check():
