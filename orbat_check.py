@@ -70,12 +70,8 @@ def compare(rows: list, members: list, roles: dict, staff_id: int, mod_id: int) 
     held = {uid: {int(r) for r in m["roles"]} for uid, m in people.items()}
 
     def who(uid: int) -> str:
-        """Names as text: a mention shows as unknown-user if the app hasn't loaded them."""
-        member = people[uid]
-        user = member["user"]
-        name = member.get("nick") or user.get("global_name") or user.get("username") or str(uid)
-        name = re.sub(r"([\\*_~`|>])", r"\\\1", name)
-        return f"**{name}** (`{user.get('username') or '?'}`, ID `{uid}`)"
+        """A mention, plus the ID in case Discord shows it as unknown-user."""
+        return f"<@{uid}> (`{uid}`)"
 
     places: dict[int, list] = {}  # Discord ID -> sections they are listed in
     section_of: dict[int, list] = {}  # role ID -> sections on the sheet that use it
@@ -135,7 +131,7 @@ def compare(rows: list, members: list, roles: dict, staff_id: int, mod_id: int) 
             if where not in section_of.setdefault(rid, []):
                 section_of[rid].append(where)
         if uid not in people:
-            gone.append(f"{username or '?'}, ID `{uid}` ({where})")
+            gone.append(f"{who(uid)} ({where})")
             continue
         if wanted_ids and not held[uid] & set(wanted_ids):
             needed = " or ".join(f"**{roles[rid]}**" for rid in wanted_ids)
