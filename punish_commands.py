@@ -12,11 +12,10 @@ from discord import app_commands
 from discord.ext import tasks
 
 from orbat_check import SECTION_ROLE_IDS, STRIKE_IDS, TRACKS
-from roster_commands import SERVICER_STAFF_ID, parse_user_id
+from roster_commands import BLACKLIST_IDS, SERVICER_STAFF_ID, parse_user_id
 
 STATE_FILE = Path(__file__).with_name("punish_state.json")
 GARNET = 0x73121F
-BLACKLIST_IDS = {"Staff": 1560591916654006403, "Mod": 1567191725095788794}
 SUPPORT_STAFF_ID = 1575520786561761462
 
 
@@ -243,6 +242,9 @@ def setup(bot, *, post_to_sheet, has_allowed_role, is_ownership, can_mod_blackli
                     notes.append("⚠️ Problems with: " + ", ".join(failed))
                 if self.kind == "Staff" and not await clear_loa(guild.id, self.user_id):
                     notes.append("⚠️ The LOA role could not be removed.")
+            if data.get("rank"):
+                notes.append(f"They're still on the orbat ({data['rank']}). "
+                             "Use `/removeuser` to take them off.")
             length = f"until {data['end']}" if self.days else "permanent"
             log_problem = await post_log(log_text(
                 self.user_id, data.get("rank") or "Not on the orbat",

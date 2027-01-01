@@ -35,6 +35,7 @@ SERVICER_STAFF_ID = 1565995330821038181
 GENERAL_ROLE_IDS = {1575520786561761462, SECTION_ROLE_IDS["headmanager"]}  # Support Staff, Head Manager
 
 TABS = ("Servicers", "Promoters", "Moderators")
+BLACKLIST_IDS = {"Staff": 1560591916654006403, "Mod": 1567191725095788794}
 
 
 def parse_user_id(text: str) -> int | None:
@@ -155,8 +156,13 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_change_tab, parse_date,
             "issuer": str(interaction.user),
         })
         if succeeded(code, data) and "section" in data:
+            text = f"Added {member.mention} to **{tab.value}**, {data['section']}."
+            held = {r.id for r in member.roles}
+            for kind, role_id in BLACKLIST_IDS.items():
+                if role_id in held and (kind == "Staff" or tab.value == "Moderators"):
+                    text += f"\n⚠️ They have the **{kind} blacklist** role."
             await interaction.followup.send(
-                f"Added {member.mention} to **{tab.value}**, {data['section']}.",
+                text,
                 allowed_mentions=discord.AllowedMentions.none())
         elif succeeded(code, data):
             await interaction.followup.send(NOT_UPDATED)
