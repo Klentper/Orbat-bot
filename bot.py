@@ -10,6 +10,7 @@ import requests
 import command_log
 from confirm import Confirm, sure_embed
 import end_dates
+import help_command
 import info_command
 import loa_requests
 import orbat_check
@@ -41,6 +42,7 @@ ALLOWED_LOA_ROLES = {
 }
 
 intents = discord.Intents.default()
+intents.members = True  # needed to see blacklisted people rejoin
 bot = commands.Bot(
     command_prefix="!",
     intents=intents,
@@ -564,6 +566,10 @@ async def revert_cmd(interaction: discord.Interaction, case_number: int):
         await interaction.followup.send(
             "That restore can't be undone. Use `/removeuser` to remove them again.")
         return
+    if case.get("action") in ("PROMOTE", "DEMOTE"):
+        await interaction.followup.send(
+            "Use the **↩️ Reverse** button on that entry in the logs channel.")
+        return
     if case.get("action") in ("STRIKE", "BLACKLIST", "ADD_USER"):
         await interaction.followup.send(
             "That case can't be reverted. Delete the strike or blacklist row on the "
@@ -694,7 +700,11 @@ orbat_check.setup(
     post_to_sheet=post_to_sheet,
     staff_id=STAFF_ROLE_ID,
     mod_id=MOD_TEAM_ROLE_ID,
+    has_allowed_role=has_allowed_role,
 )
+
+help_command.setup(bot, has_allowed_role=has_allowed_role,
+                   staff_role_ids={STAFF_ROLE_ID, MOD_TEAM_ROLE_ID})
 
 end_dates.setup(
     bot,

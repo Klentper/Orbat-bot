@@ -354,7 +354,7 @@ async def all_members(bot, guild_id: int) -> list:
         after = max(int(m["user"]["id"]) for m in page)
 
 
-async def send_pages(interaction, boxes: list):
+async def send_pages(interaction, boxes: list, private: bool = False):
     """Send (heading, text) pages as one embed with buttons to flip through."""
     embeds = []
     for number, (heading, text) in enumerate(boxes, 1):
@@ -362,7 +362,7 @@ async def send_pages(interaction, boxes: list):
         embed.set_footer(text=f"Page {number}/{len(boxes)}")
         embeds.append(embed)
     if len(embeds) == 1:
-        await interaction.followup.send(embed=embeds[0])
+        await interaction.followup.send(embed=embeds[0], ephemeral=private)
         return
 
     class Pager(discord.ui.View):
@@ -390,29 +390,35 @@ async def send_pages(interaction, boxes: list):
                     pass
 
     view = Pager()
-    view.message = await interaction.followup.send(embed=embeds[0], view=view, wait=True)
+    view.message = await interaction.followup.send(
+        embed=embeds[0], view=view, wait=True, ephemeral=private)
 
 
 COOLDOWN = 30  # seconds, because anyone can run this and it reads the whole sheet
 
 
-def setup(bot, *, post_to_sheet, staff_id, mod_id):
+def setup(bot, *, post_to_sheet, staff_id, mod_id, has_allowed_role):
     last_run: dict[int, float] = {}
 
     @bot.tree.command(name="orbatcheck", description="Compare the orbat with Discord roles")
     @app_commands.guild_only()
     async def orbatcheck(interaction: discord.Interaction):
+        if not (has_allowed_role(interaction.user)
+                or any(r.id in (staff_id, mod_id) for r in interaction.user.roles)):
+            await interaction.response.send_message(
+                "You need the Staff or Mod Team role to use this command.", ephemeral=True)
+            return
         wait = COOLDOWN - (time.monotonic() - last_run.get(interaction.guild_id, -COOLDOWN))
         if wait > 0:
             await interaction.response.send_message(
                 f"It was just run. Try again in {int(wait) + 1} seconds.", ephemeral=True)
             return
         last_run[interaction.guild_id] = time.monotonic()
-        await interaction.response.defer()
+        await interaction.response.defer(ephemeral=True)
 
         async def reply(text):
             await interaction.followup.send(
-                text, allowed_mentions=discord.AllowedMentions.none())
+                text, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
         status, data = await post_to_sheet({"type": "roster"})
         if not (status == 200 and isinstance(data, dict) and data.get("ok")):
@@ -441,7 +447,8 @@ def setup(bot, *, post_to_sheet, staff_id, mod_id):
         boxes = pages(report)
         if not boxes:
             await interaction.followup.send(embed=discord.Embed(
-                title="✅ Orbat check", description="All good.", colour=GARNET))
+                title="✅ Orbat check", description="All good.", colour=GARNET),
+                ephemeral=True)
             return
         boxes.insert(0, ("📋 Orbat check", summary(boxes)))
-        await send_pages(interaction, boxes)
+        await send_pages(interaction, boxes, private=True)

@@ -6,6 +6,7 @@ as any ended trials so there is still only one ping.
 """
 
 import json
+import logging
 import os
 import re
 from datetime import datetime, time
@@ -16,6 +17,7 @@ from discord.ext import tasks
 
 from orbat_check import all_members, compare
 
+log = logging.getLogger("orbat")
 STATE_FILE = Path(__file__).with_name("trial_pings.json")
 # Estonian time. The later two are retries in case the sheet didn't answer.
 RUN_MINUTES = (0, 15, 45)
@@ -84,7 +86,7 @@ def setup(bot, *, post_to_sheet, split_messages, parse_date, timezone, role_id,
                 data["rows"], members, roles, staff_id, mod_id,
                 data.get("cells", []), data.get("strike_list")))
         except Exception as exc:  # the trial ping matters more than the count
-            print(f"Orbat reminder error: {exc!r}")
+            log.error("Orbat reminder error: %r", exc)
             return "📋 Remember to run `/orbatcheck`."
         if not total:
             return "📋 `/orbatcheck` found no mistakes."
@@ -119,6 +121,7 @@ def setup(bot, *, post_to_sheet, split_messages, parse_date, timezone, role_id,
         if not (status == 200 and isinstance(data, dict) and data.get("ok")):
             if now.minute < RUN_MINUTES[-1]:
                 return  # the next run retries
+            log.error("Couldn't read the sheet for the midnight pings (status %s)", status)
             data = None  # last try: the weekly reminder doesn't need the sheet
         rows = data.get("rows", []) if data else []
         for mods, channel, role, day in (
@@ -131,14 +134,14 @@ def setup(bot, *, post_to_sheet, split_messages, parse_date, timezone, role_id,
                            channel, role, day, None if mods else data,
                            None if mods else WEEKLY.get(now.weekday()))
             except discord.HTTPException as exc:  # one place failing mustn't stop the other
-                print(f"Trial ping error in {channel}: {exc!r}")
+                log.error("Trial ping error in %s: %r", channel, exc)
 
     @tasks.loop(time=[time(0, m, tzinfo=timezone) for m in RUN_MINUTES])
     async def trial_timer():
         try:
             await check()
         except Exception as exc:  # keep the timer running
-            print(f"Trial ping error: {exc!r}")
+            log.error("Trial ping error: %r", exc)
 
     async def start_timer():
         if not trial_timer.is_running():
