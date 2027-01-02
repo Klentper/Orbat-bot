@@ -17,6 +17,7 @@ import orbat_check
 import punish_commands
 import roster_commands
 import trial_pings
+import vouch_quota
 
 load_dotenv()
 
@@ -712,6 +713,9 @@ orbat_check.setup(
 
 help_command.setup(bot, has_allowed_role=has_allowed_role,
                    staff_role_ids={STAFF_ROLE_ID, MOD_TEAM_ROLE_ID})
+
+vouch_quota.setup(bot, post_to_sheet=post_to_sheet, has_allowed_role=has_allowed_role,
+                  parse_date=parse_date, today_date=today_date)
 
 end_dates.setup(
     bot,

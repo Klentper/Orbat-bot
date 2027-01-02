@@ -96,6 +96,8 @@ def rank_level(name: str):
         return 10
     if simple(name) == "headmanager":
         return 5
+    if simple(name) == "trialmanager":  # above every special title
+        return 3.8
     if simple(name) in SPECIAL_IDS:
         place = list(SPECIAL_IDS).index(simple(name)) + 1
         return RANK_LEVELS[SECTION_ROLE_IDS["eliteservicer"]][1] + place / 10
@@ -121,7 +123,7 @@ def roles_to_remove(removed: set, remaining: set, staff_id: int, mod_id: int) ->
     for tab in removed - remaining:
         found |= {SECTION_ROLE_IDS[name] for name in TRACKS[tab]} | extra.get(tab, set())
         if tab == "Servicers":
-            found |= set(SPECIAL_IDS.values())
+            found |= set(SPECIAL_IDS.values()) | {SECTION_ROLE_IDS["trialmanager"]}
     if removed and not remaining:
         found |= GENERAL_ROLE_IDS | {staff_id}
     return found

@@ -21,6 +21,7 @@ SECTION_ROLE_IDS = {
         1528023029710590042: ("promotermanager",),
         1562419160770678936: ("headmanager",),
         1528022913469386832: ("servicermanager",),
+        1535669586664628387: ("trialmanager",),
         1582639477657051317: ("executivepromoter",),
         1515639754933407946: ("eliteservicer",),
         1527990428467597474: ("seniorpromoter",),
@@ -68,7 +69,8 @@ OWNER_IDS = {992754375611142165, 1034938260834750565}
 # Manager roles are handled by hand, so the check never asks for them or flags them.
 MANAGER_IDS = {
     SECTION_ROLE_IDS[n]
-    for n in ("headmanager", "servicermanager", "promotermanager", "headofmod")
+    for n in ("headmanager", "servicermanager", "trialmanager", "promotermanager",
+              "headofmod")
 }
 NORMAL_RANK_IDS = RANK_IDS - MANAGER_IDS
 # Which kind of rank goes with each general staff role.

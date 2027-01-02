@@ -25,6 +25,7 @@ MANAGEMENT = (
     ("/loaend", "End someone's LOA early"),
     ("/revert", "Undo a case"),
     ("/logs", "Past actions"),
+    ("Apps → Check quota", "Right-click Violet's weekly /lb"),
 )
 
 
