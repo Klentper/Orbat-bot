@@ -268,6 +268,14 @@ MOD_TAB_DENIED = (
 )
 
 
+def is_senior(user: discord.abc.User) -> bool:
+    """The server owner, Ownership or a Server Manager."""
+    if not isinstance(user, discord.Member):
+        return False
+    senior = {ROLE_IDS["ownership"], ROLE_IDS["server_manager"]}
+    return user.guild.owner_id == user.id or any(r.id in senior for r in user.roles)
+
+
 def is_ownership(user: discord.abc.User) -> bool:
     """The server owner or anyone with the Ownership role."""
     if not isinstance(user, discord.Member):
@@ -692,8 +700,7 @@ restore_roles = roster_commands.setup(
     clear_loa=clear_loa,
     is_ownership=is_ownership,
     staff_id=STAFF_ROLE_ID,
-    mod_id=MOD_TEAM_ROLE_ID,
-)
+    mod_id=MOD_TEAM_ROLE_ID, is_senior=is_senior)
 
 orbat_check.setup(
     bot,
@@ -759,7 +766,6 @@ command_log.setup(
     record_loa=record_loa,
     parse_date=parse_date,
     today_date=today_date,
-    date_format=DATE_FORMAT,
-)
+    date_format=DATE_FORMAT, is_senior=is_senior)
 
 bot.run(DISCORD_TOKEN)

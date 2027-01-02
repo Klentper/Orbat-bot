@@ -86,8 +86,16 @@ def move_roles(tab: str, old: str, new: str, roles: dict, held: set,
     return add, remove + special
 
 
+def is_manager_section(name: str) -> bool:
+    return any(word in simple(name) for word in ("manager", "headof", "headmod"))
+
+
 def rank_level(name: str):
     """Position in its track. Special titles sit just above Elite Servicer."""
+    if "ownership" in simple(name):
+        return 10
+    if simple(name) == "headmanager":
+        return 5
     if simple(name) in SPECIAL_IDS:
         place = list(SPECIAL_IDS).index(simple(name)) + 1
         return RANK_LEVELS[SECTION_ROLE_IDS["eliteservicer"]][1] + place / 10
@@ -144,7 +152,9 @@ def roles_to_give(tab: str, section: str, roles: dict, staff_id: int, mod_id: in
 
 
 def setup(bot, *, post_to_sheet, has_allowed_role, can_change_tab, parse_date,
-          today_date, date_format, start_date_choices, clear_loa, is_ownership, staff_id, mod_id):
+          today_date, date_format, start_date_choices, clear_loa, is_ownership, staff_id, mod_id,
+          is_senior=None):
+    is_senior = is_senior or is_ownership  # who may move people in or out of manager
     cache = {"sections": {}, "time": 0.0, "task": None}
 
     def succeeded(status, data):
@@ -207,8 +217,15 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_change_tab, parse_date,
         vouches: app_commands.Range[int, 0, 9999] | None = None,
         notes: app_commands.Range[str, 1, 200] | None = None,
     ):
+        manager = is_manager_section(section)
+        if manager and not is_senior(interaction.user):
+            await interaction.response.send_message(
+                "Only **Ownership** or a **Server Manager** can add managers.",
+                ephemeral=True)
+            return
         allowed = has_allowed_role(interaction.user) and (
-            tab.value != "Moderators" or can_change_tab(interaction.user, "Moderators")
+            tab.value != "Moderators" or manager
+            or can_change_tab(interaction.user, "Moderators")
         )
         if not allowed:
             await interaction.response.send_message(
@@ -291,7 +308,8 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_change_tab, parse_date,
                 added=given, tabs=[payload["tab"]],
                 undo={"type": "add_user", "user_id": member.id,
                       "tab": payload["tab"], "roles": given},
-                needs="ownership" if "ownership" in data["section"].lower() else "")
+                needs="ownership" if "ownership" in data["section"].lower()
+            else "senior" if is_manager_section(data["section"]) else "")
             return text + role_text
         if succeeded(code, data):
             return NOT_UPDATED
@@ -584,15 +602,14 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_change_tab, parse_date,
         async def refuse(text):
             await interaction.response.send_message(text, ephemeral=True)
 
-        if not has_allowed_role(interaction.user) or (
-                tab == "Moderators" and not can_change_tab(interaction.user, "Moderators")):
+        moderators = (tab != "Moderators"
+                      or can_change_tab(interaction.user, "Moderators"))
+        if not has_allowed_role(interaction.user) or not (
+                moderators or is_senior(interaction.user)):
             await refuse("You don't have permission to change that tab.")
             return
         if member.id == interaction.user.id:
             await refuse(f"You can't {word} yourself.")
-            return
-        if has_allowed_role(member) and not is_ownership(interaction.user):
-            await refuse(f"Only **Ownership** or the server owner can {word} management.")
             return
         await interaction.response.defer()
         code, data = await post_to_sheet({"type": "find_user", "user_id": str(member.id)})
@@ -611,6 +628,20 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_change_tab, parse_date,
         # Elite rows are left to the sheet, which can see the title in Notes.
         if simple(old) == simple(section) and simple(section) != "eliteservicer":
             await interaction.followup.send(ERRORS["same_section"])
+            return
+        manager = any(is_manager_section(n) for n in (old, section))
+        if manager and not is_senior(interaction.user):
+            await interaction.followup.send(
+                "Only **Ownership** or a **Server Manager** can change manager ranks.")
+            return
+        if not manager and not moderators:
+            await interaction.followup.send("You don't have permission to change that tab.")
+            return
+        # Server Managers may move other managers, never Ownership.
+        if (has_allowed_role(member) and not is_ownership(interaction.user)
+                and (not manager or is_ownership(member))):
+            await interaction.followup.send(
+                f"Only **Ownership** or the server owner can {word} management.")
             return
         if (any("ownership" in n.lower() for n in (old, section))
                 and not is_ownership(interaction.user)):
@@ -650,6 +681,8 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_change_tab, parse_date,
                 text += "\nManagement roles are changed by hand."
             elif problem:
                 text += problem.replace("Roles put back.", "Roles updated.")
+            if is_manager_section(data["from"]) and not is_manager_section(data["to"]):
+                text += "\n⚠️ Remove their manager role by hand."
             await press.followup.send(text, allowed_mentions=discord.AllowedMentions.none())
             await command_log.record(
                 f"/{word}", press.user, member.id,
@@ -659,7 +692,10 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_change_tab, parse_date,
                       "section": data.get("from_section", data["from"]),
                       "previous": data["previous"],
                       "give": remove, "take": add},
-                needs="ownership" if has_allowed_role(member) else "")
+                needs="ownership" if is_ownership(member)
+                or any("ownership" in n.lower() for n in (old, section))
+                else "senior" if manager
+                else "ownership" if has_allowed_role(member) else "")
 
         await interaction.followup.send(
             embed=sure_embed(

@@ -112,6 +112,7 @@ def compare(rows: list, members: list, roles: dict, staff_id: int, mod_id: int,
     top = set()  # Ownership and Head Manager need no other rows
     highest: dict[tuple, int] = {}  # (Discord ID, track) -> best listed level
     strikes: dict[int, int] = {}  # Discord ID -> strikes on the sheet
+    noted: dict[int, set] = {}  # Discord ID -> special role IDs named in their notes
     by_name = {simple(name): rid for rid, name in roles.items()}
 
     for row in rows:
@@ -138,6 +139,10 @@ def compare(rows: list, members: list, roles: dict, staff_id: int, mod_id: int,
                 owners_listed.add(uid)
             continue
         listed.add(uid)
+        if row["tab"] == "Servicers":
+            noted.setdefault(uid, set()).update(
+                SPECIAL_IDS[simple(part)] for part in str(row.get("notes", "")).split("+")
+                if simple(part) in SPECIAL_IDS)
         if where not in places.setdefault(uid, []):
             places[uid].append(where)
         if "strikes" in row:
@@ -212,6 +217,22 @@ def compare(rows: list, members: list, roles: dict, staff_id: int, mod_id: int,
         for rid, listed_here in in_section.items() if rid not in any_staff
         for uid, have in held.items() if rid in have and uid in listed and uid not in listed_here and not covered(uid, rid)
     ]
+
+    # Special titles: the note on the Servicers tab and the Discord role must agree.
+    specials = set(SPECIAL_IDS.values()) & roles.keys()
+    for uid, have in held.items():
+        if uid in OWNER_IDS:
+            continue
+        written = noted.get(uid, set()) & specials
+        for rid in sorted(written - have):
+            wrong_rank.append(
+                f"{who(uid)} has **{roles[rid]}** in their notes, but not the role")
+        # Managers and above may keep a title without a note.
+        above = uid in top or highest.get((uid, "Servicers"), -1) >= 4
+        if not above and (uid in listed or not have & NORMAL_RANK_IDS):
+            for rid in sorted((have & specials) - written):
+                extra_role.append(
+                    f"{who(uid)} has **{roles[rid]}**, not in their Servicers notes")
 
     def staff_roles(uid: int) -> str:
         names = [roles[r] for r in sorted(held[uid] & any_staff) if r in roles]

@@ -60,7 +60,7 @@ def build_embed(command: str, actor_id: int, target_id, info: dict,
 async def record(command: str, actor, target_id, info: dict, *,
                  added=(), removed=(), tabs=(), undo: dict | None = None,
                  needs: str = "") -> None:
-    """needs is "ownership" or "mod_blacklist" when reversing takes more rights."""
+    """needs is "ownership", "senior" or "mod_blacklist" when reversing takes more rights."""
     if not ctx:
         return
     try:
@@ -176,9 +176,12 @@ def why_not(user, record_: dict) -> str | None:
         return "You can't reverse something done to you."
     if record_.get("needs") == "ownership" and not ctx["is_ownership"](user):
         return "Only **Ownership** or the server owner can reverse this."
+    senior = record_.get("needs") == "senior"
+    if senior and not ctx.get("is_senior", ctx["is_ownership"])(user):
+        return "Only **Ownership** or a **Server Manager** can reverse this."
     if record_.get("needs") == "mod_blacklist" and not ctx["can_mod_blacklist"](user):
         return "You don't have permission to reverse a mod blacklist."
-    if (set(record_.get("tabs", [])) & {"Moderators", "All"}
+    if (not senior and set(record_.get("tabs", [])) & {"Moderators", "All"}
             and not ctx["can_change_tab"](user, "Moderators")):
         return "Only **Head of Mod**, **Ownership** or the server owner can reverse this."
     return None
