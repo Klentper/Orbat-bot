@@ -6,7 +6,7 @@ Moderator trials go to the Head of Mod notes, the rest to the manager announceme
 import json
 import os
 import re
-from datetime import datetime
+from datetime import datetime, time
 from pathlib import Path
 
 import discord
@@ -15,7 +15,8 @@ from discord.ext import tasks
 from orbat_check import all_members, compare
 
 STATE_FILE = Path(__file__).with_name("trial_pings.json")
-FIRST_HOUR = 10  # Estonian time, so nobody is pinged at night
+# Estonian time. The later two are retries in case the sheet didn't answer.
+RUN_MINUTES = (0, 15, 45)
 
 
 def load_pinged() -> set:
@@ -100,11 +101,9 @@ def setup(bot, *, post_to_sheet, split_messages, parse_date, timezone, role_id,
 
     async def check():
         now = datetime.now(timezone)
-        if now.hour < FIRST_HOUR:
-            return
         status, data = await post_to_sheet({"type": "roster"})
         if not (status == 200 and isinstance(data, dict) and data.get("ok")):
-            return  # try again next hour
+            return  # the next run retries
         rows = data.get("rows", [])
         for mods, channel, role, day in (
             (False, channel_id, role_id, "pinged"),
@@ -117,7 +116,7 @@ def setup(bot, *, post_to_sheet, split_messages, parse_date, timezone, role_id,
             except discord.HTTPException as exc:  # one place failing mustn't stop the other
                 print(f"Trial ping error in {channel}: {exc!r}")
 
-    @tasks.loop(hours=1)
+    @tasks.loop(time=[time(0, m, tzinfo=timezone) for m in RUN_MINUTES])
     async def trial_timer():
         try:
             await check()
