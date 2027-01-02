@@ -10,6 +10,7 @@ import requests
 import command_log
 from confirm import Confirm, sure_embed
 import end_dates
+import help_command
 import info_command
 import loa_requests
 import orbat_check
@@ -41,6 +42,7 @@ ALLOWED_LOA_ROLES = {
 }
 
 intents = discord.Intents.default()
+intents.members = True  # needed to see blacklisted people rejoin
 bot = commands.Bot(
     command_prefix="!",
     intents=intents,
@@ -264,6 +266,14 @@ MOD_TAB_DENIED = (
     "Only **Head of Mod**, **Ownership** or the server owner can change "
     "the Moderators tab for this person."
 )
+
+
+def is_senior(user: discord.abc.User) -> bool:
+    """The server owner, Ownership or a Server Manager."""
+    if not isinstance(user, discord.Member):
+        return False
+    senior = {ROLE_IDS["ownership"], ROLE_IDS["server_manager"]}
+    return user.guild.owner_id == user.id or any(r.id in senior for r in user.roles)
 
 
 def is_ownership(user: discord.abc.User) -> bool:
@@ -564,6 +574,10 @@ async def revert_cmd(interaction: discord.Interaction, case_number: int):
         await interaction.followup.send(
             "That restore can't be undone. Use `/removeuser` to remove them again.")
         return
+    if case.get("action") in ("PROMOTE", "DEMOTE"):
+        await interaction.followup.send(
+            "Use the **↩️ Reverse** button on that entry in the logs channel.")
+        return
     if case.get("action") in ("STRIKE", "BLACKLIST", "ADD_USER"):
         await interaction.followup.send(
             "That case can't be reverted. Delete the strike or blacklist row on the "
@@ -686,15 +700,18 @@ restore_roles = roster_commands.setup(
     clear_loa=clear_loa,
     is_ownership=is_ownership,
     staff_id=STAFF_ROLE_ID,
-    mod_id=MOD_TEAM_ROLE_ID,
-)
+    mod_id=MOD_TEAM_ROLE_ID, is_senior=is_senior)
 
 orbat_check.setup(
     bot,
     post_to_sheet=post_to_sheet,
     staff_id=STAFF_ROLE_ID,
     mod_id=MOD_TEAM_ROLE_ID,
+    has_allowed_role=has_allowed_role,
 )
+
+help_command.setup(bot, has_allowed_role=has_allowed_role,
+                   staff_role_ids={STAFF_ROLE_ID, MOD_TEAM_ROLE_ID})
 
 end_dates.setup(
     bot,
@@ -749,7 +766,6 @@ command_log.setup(
     record_loa=record_loa,
     parse_date=parse_date,
     today_date=today_date,
-    date_format=DATE_FORMAT,
-)
+    date_format=DATE_FORMAT, is_senior=is_senior)
 
 bot.run(DISCORD_TOKEN)

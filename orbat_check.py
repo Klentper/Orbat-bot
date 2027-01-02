@@ -33,6 +33,19 @@ SECTION_ROLE_IDS = {
     for name in names
 }
 
+# Titles without their own section: they sit in Elite Servicer, named in Notes.
+# Listed from lowest to highest.
+SPECIAL_RANKS = {
+    "Onyx Helper": 1579509940681183332,
+    "Lead Vanguard": 1579510182445056040,
+    "Head Titan": 1579510610524114975,
+    "The Monarch": 1579511530003632168,
+    "The Warden": 1579511050846601236,
+    "Grand Emperor": 1579512048973389895,
+}
+SPECIAL_IDS = {simple_name: role_id for simple_name, role_id in (
+    (name.lower().replace(" ", ""), role_id) for name, role_id in SPECIAL_RANKS.items())}
+
 # General staff roles. Anyone with one of these (or Staff or Mod Team) needs a rank role.
 GENERAL_STAFF_IDS = {1565995330821038181, 1575520786561761462}  # Servicer Staff, Support Staff
 RANK_IDS = set(SECTION_ROLE_IDS.values())
@@ -99,6 +112,7 @@ def compare(rows: list, members: list, roles: dict, staff_id: int, mod_id: int,
     top = set()  # Ownership and Head Manager need no other rows
     highest: dict[tuple, int] = {}  # (Discord ID, track) -> best listed level
     strikes: dict[int, int] = {}  # Discord ID -> strikes on the sheet
+    noted: dict[int, set] = {}  # Discord ID -> special role IDs named in their notes
     by_name = {simple(name): rid for rid, name in roles.items()}
 
     for row in rows:
@@ -125,6 +139,10 @@ def compare(rows: list, members: list, roles: dict, staff_id: int, mod_id: int,
                 owners_listed.add(uid)
             continue
         listed.add(uid)
+        if row["tab"] == "Servicers":
+            noted.setdefault(uid, set()).update(
+                SPECIAL_IDS[simple(part)] for part in str(row.get("notes", "")).split("+")
+                if simple(part) in SPECIAL_IDS)
         if where not in places.setdefault(uid, []):
             places[uid].append(where)
         if "strikes" in row:
@@ -199,6 +217,22 @@ def compare(rows: list, members: list, roles: dict, staff_id: int, mod_id: int,
         for rid, listed_here in in_section.items() if rid not in any_staff
         for uid, have in held.items() if rid in have and uid in listed and uid not in listed_here and not covered(uid, rid)
     ]
+
+    # Special titles: the note on the Servicers tab and the Discord role must agree.
+    specials = set(SPECIAL_IDS.values()) & roles.keys()
+    for uid, have in held.items():
+        if uid in OWNER_IDS:
+            continue
+        written = noted.get(uid, set()) & specials
+        for rid in sorted(written - have):
+            wrong_rank.append(
+                f"{who(uid)} has **{roles[rid]}** in their notes, but not the role")
+        # Managers and above may keep a title without a note.
+        above = uid in top or highest.get((uid, "Servicers"), -1) >= 4
+        if not above and (uid in listed or not have & NORMAL_RANK_IDS):
+            for rid in sorted((have & specials) - written):
+                extra_role.append(
+                    f"{who(uid)} has **{roles[rid]}**, not in their Servicers notes")
 
     def staff_roles(uid: int) -> str:
         names = [roles[r] for r in sorted(held[uid] & any_staff) if r in roles]
@@ -354,7 +388,7 @@ async def all_members(bot, guild_id: int) -> list:
         after = max(int(m["user"]["id"]) for m in page)
 
 
-async def send_pages(interaction, boxes: list):
+async def send_pages(interaction, boxes: list, private: bool = False):
     """Send (heading, text) pages as one embed with buttons to flip through."""
     embeds = []
     for number, (heading, text) in enumerate(boxes, 1):
@@ -362,7 +396,7 @@ async def send_pages(interaction, boxes: list):
         embed.set_footer(text=f"Page {number}/{len(boxes)}")
         embeds.append(embed)
     if len(embeds) == 1:
-        await interaction.followup.send(embed=embeds[0])
+        await interaction.followup.send(embed=embeds[0], ephemeral=private)
         return
 
     class Pager(discord.ui.View):
@@ -390,29 +424,35 @@ async def send_pages(interaction, boxes: list):
                     pass
 
     view = Pager()
-    view.message = await interaction.followup.send(embed=embeds[0], view=view, wait=True)
+    view.message = await interaction.followup.send(
+        embed=embeds[0], view=view, wait=True, ephemeral=private)
 
 
 COOLDOWN = 30  # seconds, because anyone can run this and it reads the whole sheet
 
 
-def setup(bot, *, post_to_sheet, staff_id, mod_id):
+def setup(bot, *, post_to_sheet, staff_id, mod_id, has_allowed_role):
     last_run: dict[int, float] = {}
 
     @bot.tree.command(name="orbatcheck", description="Compare the orbat with Discord roles")
     @app_commands.guild_only()
     async def orbatcheck(interaction: discord.Interaction):
+        if not (has_allowed_role(interaction.user)
+                or any(r.id in (staff_id, mod_id) for r in interaction.user.roles)):
+            await interaction.response.send_message(
+                "You need the Staff or Mod Team role to use this command.", ephemeral=True)
+            return
         wait = COOLDOWN - (time.monotonic() - last_run.get(interaction.guild_id, -COOLDOWN))
         if wait > 0:
             await interaction.response.send_message(
                 f"It was just run. Try again in {int(wait) + 1} seconds.", ephemeral=True)
             return
         last_run[interaction.guild_id] = time.monotonic()
-        await interaction.response.defer()
+        await interaction.response.defer(ephemeral=True)
 
         async def reply(text):
             await interaction.followup.send(
-                text, allowed_mentions=discord.AllowedMentions.none())
+                text, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
         status, data = await post_to_sheet({"type": "roster"})
         if not (status == 200 and isinstance(data, dict) and data.get("ok")):
@@ -441,7 +481,8 @@ def setup(bot, *, post_to_sheet, staff_id, mod_id):
         boxes = pages(report)
         if not boxes:
             await interaction.followup.send(embed=discord.Embed(
-                title="✅ Orbat check", description="All good.", colour=GARNET))
+                title="✅ Orbat check", description="All good.", colour=GARNET),
+                ephemeral=True)
             return
         boxes.insert(0, ("📋 Orbat check", summary(boxes)))
-        await send_pages(interaction, boxes)
+        await send_pages(interaction, boxes, private=True)

@@ -2,6 +2,8 @@
 
 import asyncio
 import json
+import logging
+import time
 import os
 import re
 from datetime import datetime
@@ -13,7 +15,7 @@ from discord.ext import tasks
 
 import command_log
 from confirm import Confirm, sure_embed
-from orbat_check import SECTION_ROLE_IDS, STRIKE_IDS, TRACKS
+from orbat_check import SECTION_ROLE_IDS, SPECIAL_RANKS, STRIKE_IDS, TRACKS
 from roster_commands import BLACKLIST_IDS, SERVICER_STAFF_ID, parse_user_id
 
 STATE_FILE = Path(__file__).with_name("punish_state.json")
@@ -38,7 +40,7 @@ def blacklist_strips(kind: str, staff_id: int, mod_id: int) -> set:
     """Only these listed roles are ever removed. Booster and special roles stay."""
     if kind == "Mod":
         return {SECTION_ROLE_IDS[name] for name in TRACKS["Moderators"]} | {mod_id}
-    return set(SECTION_ROLE_IDS.values()) | {
+    return set(SECTION_ROLE_IDS.values()) | set(SPECIAL_RANKS.values()) | {
         staff_id, mod_id, SERVICER_STAFF_ID, SUPPORT_STAFF_ID}
 
 
@@ -126,7 +128,7 @@ def setup(bot, *, post_to_sheet, has_allowed_role, is_ownership, can_mod_blackli
         try:
             await expire()
         except Exception as exc:  # keep the timer running
-            print(f"Strike/blacklist timer error: {exc!r}")
+            logging.getLogger("orbat").error("Strike/blacklist timer error: %r", exc)
 
     async def start_timer():
         if not expiry_timer.is_running():
@@ -407,3 +409,41 @@ def setup(bot, *, post_to_sheet, has_allowed_role, is_ownership, can_mod_blackli
 
     command_log.handlers["strike"] = reverse_strike
     command_log.handlers["blacklist"] = reverse_blacklist
+
+    banned = {"entries": [], "read": -300.0}
+
+    async def restore_blacklist(member):
+        """Give the blacklist role back to someone who left and rejoined."""
+        if time.monotonic() - banned["read"] > 300:  # many joins, one sheet read
+            status, data = await post_to_sheet({"type": "blacklists"})
+            if not (succeeded(status, data) and "blacklist_list" in data):
+                logging.getLogger("orbat").error(
+                    "Couldn't check the blacklist for a new member (status %s)", status)
+                return
+            banned["entries"], banned["read"] = data["blacklist_list"], time.monotonic()
+        for item in banned["entries"]:
+            if re.sub(r"\D", "", item["discord_id"]) != str(member.id):
+                continue
+            kind = "Mod" if item.get("reason", "").startswith("[Mod]") else "Staff"
+            role = member.guild.get_role(BLACKLIST_IDS[kind])
+            if role is None:
+                continue
+            try:
+                await member.add_roles(role, reason="Rejoined while blacklisted")
+            except discord.HTTPException as exc:
+                logging.getLogger("orbat").error(
+                    "Couldn't give the blacklist role back to %s: %r", member.id, exc)
+                continue
+            if item["end"] != "Never":  # so the timer lifts it on time
+                entry = {"guild_id": member.guild.id, "user_id": member.id,
+                         "role_id": role.id, "end": item["end"]}
+                async with lock:
+                    if not any(e["user_id"] == member.id and e["role_id"] == role.id
+                               for e in state["blacklists"]):
+                        state["blacklists"].append(entry)
+                        save_state(state)
+            await command_log.record(
+                "Blacklisted person rejoined", bot.user, member.id,
+                {"Blacklist": kind, "Ends": item["end"]}, added=[role.id])
+
+    bot.add_listener(restore_blacklist, "on_member_join")

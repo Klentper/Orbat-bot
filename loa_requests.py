@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import os
 from datetime import date, datetime
 from pathlib import Path
@@ -125,7 +126,8 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_approve_over_14_days,
                     state["roles"].remove(entry)  # member left the server
                 except (discord.HTTPException, LookupError) as exc:
                     problems.append(f"<@{entry['user_id']}>: {type(exc).__name__}")
-                    print(f"LOA role update failed for {entry['user_id']}: {exc}")
+                    logging.getLogger("orbat").error(
+                        "LOA role update failed for %s: %s", entry["user_id"], exc)
                     continue
                 save_state(state)
         return problems
@@ -563,7 +565,7 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_approve_over_14_days,
         try:
             await sync_roles()
         except Exception as exc:  # keep the timer running
-            print(f"LOA timer error: {exc!r}")
+            logging.getLogger("orbat").error("LOA timer error: %r", exc)
 
     @role_timer.before_loop
     async def before_timer():

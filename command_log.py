@@ -1,7 +1,11 @@
 """Posts every command that changes the orbat or roles, with a Reverse button."""
 
+import asyncio
 import json
+import logging
 import os
+import re
+import time
 from pathlib import Path
 
 import discord
@@ -10,6 +14,8 @@ from confirm import Confirm, sure_embed
 
 STATE_FILE = Path(__file__).with_name("command_log.json")
 GARNET = 0x73121F
+log = logging.getLogger("orbat")
+ALERT_GAP = 3600  # the same error is posted at most once an hour
 
 # Filled in by setup(). Nothing is logged until then.
 ctx: dict = {}
@@ -54,7 +60,7 @@ def build_embed(command: str, actor_id: int, target_id, info: dict,
 async def record(command: str, actor, target_id, info: dict, *,
                  added=(), removed=(), tabs=(), undo: dict | None = None,
                  needs: str = "") -> None:
-    """needs is "ownership" or "mod_blacklist" when reversing takes more rights."""
+    """needs is "ownership", "senior" or "mod_blacklist" when reversing takes more rights."""
     if not ctx:
         return
     try:
@@ -73,7 +79,7 @@ async def record(command: str, actor, target_id, info: dict, *,
             }
             save_state(state)
     except Exception as exc:  # a broken log must never break the command
-        print(f"Command log error: {exc!r}")
+        log.error("Command log error: %r", exc)
 
 
 async def log_loa(command: str, actor, payload: dict, data: dict, loa_role_id: int) -> None:
@@ -170,9 +176,12 @@ def why_not(user, record_: dict) -> str | None:
         return "You can't reverse something done to you."
     if record_.get("needs") == "ownership" and not ctx["is_ownership"](user):
         return "Only **Ownership** or the server owner can reverse this."
+    senior = record_.get("needs") == "senior"
+    if senior and not ctx.get("is_senior", ctx["is_ownership"])(user):
+        return "Only **Ownership** or a **Server Manager** can reverse this."
     if record_.get("needs") == "mod_blacklist" and not ctx["can_mod_blacklist"](user):
         return "You don't have permission to reverse a mod blacklist."
-    if (set(record_.get("tabs", [])) & {"Moderators", "All"}
+    if (not senior and set(record_.get("tabs", [])) & {"Moderators", "All"}
             and not ctx["can_change_tab"](user, "Moderators")):
         return "Only **Head of Mod**, **Ownership** or the server owner can reverse this."
     return None
@@ -222,10 +231,53 @@ class ReverseView(discord.ui.View):
             view=Confirm(interaction.user.id, "Yes, reverse", go), ephemeral=True)
 
 
+def alert_text(record_: logging.LogRecord) -> str:
+    text = record_.getMessage()
+    if record_.exc_info and record_.exc_info[1] is not None:
+        text += f" ({type(record_.exc_info[1]).__name__}: {record_.exc_info[1]})"
+    # Links can hold secrets, such as the sheet's web app address.
+    return re.sub(r"https?://\S+", "(link hidden)", text)[:1500]
+
+
+class Alerts(logging.Handler):
+    """Copies errors from the console into the logs channel."""
+
+    def __init__(self):
+        super().__init__(level=logging.ERROR)
+        self.sent: dict[str, float] = {}
+        self.tasks: set = set()
+
+    async def post(self, text: str):
+        try:
+            bot, channel_id = ctx["bot"], ctx["channel_id"]
+            channel = bot.get_channel(channel_id) or await bot.fetch_channel(channel_id)
+            await channel.send(
+                f"🚨 **Bot error**\n```{text.replace('```', '')}```",
+                allowed_mentions=discord.AllowedMentions.none())
+        except Exception as exc:  # printing is all that's left
+            print(f"Couldn't post an error alert: {exc!r}")
+
+    def emit(self, record_: logging.LogRecord):
+        try:
+            text = alert_text(record_)
+            now = time.monotonic()
+            if now - self.sent.get(text[:100], -ALERT_GAP) < ALERT_GAP:
+                return
+            task = asyncio.get_running_loop().create_task(self.post(text))
+        except RuntimeError:
+            return  # not connected yet
+        self.sent[text[:100]] = now
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
+
+
 def setup(bot, **deps):
     channel_id = int(os.environ.get("LOG_CHANNEL_ID") or 1588641906152443934)
     ctx.update(deps, bot=bot, channel_id=channel_id, state=load_state(), busy=set())
     added = []
+    alerts = Alerts()
+    for name in ("discord", "orbat"):
+        logging.getLogger(name).addHandler(alerts)
 
     async def keep_buttons():
         if not added:

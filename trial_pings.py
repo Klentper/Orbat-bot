@@ -1,12 +1,15 @@
 """Pings about ended trials, at most once a day in each place.
 
 Moderator trials go to the Head of Mod notes, the rest to the manager announcements.
+The managers also get their Thursday and Sunday reminders, in the same message
+as any ended trials so there is still only one ping.
 """
 
 import json
+import logging
 import os
 import re
-from datetime import datetime
+from datetime import datetime, time
 from pathlib import Path
 
 import discord
@@ -14,8 +17,10 @@ from discord.ext import tasks
 
 from orbat_check import all_members, compare
 
+log = logging.getLogger("orbat")
 STATE_FILE = Path(__file__).with_name("trial_pings.json")
-FIRST_HOUR = 10  # Estonian time, so nobody is pinged at night
+# Estonian time. The later two are retries in case the sheet didn't answer.
+RUN_MINUTES = (0, 15, 45)
 
 
 def load_pinged() -> set:
@@ -49,6 +54,13 @@ def ended_trials(rows: list, today, parse_date) -> dict:
     return ended
 
 
+# Weekday (Monday is 0) -> what the managers are reminded about.
+WEEKLY = {
+    3: "🗒️ It's Thursday: **staff feedback** is today.",
+    6: "📈 It's Sunday: **Promo/demo list** is today.",
+}
+
+
 def count_mistakes(report: list) -> int:
     """How many problems /orbatcheck lists. "Not checked" sections aren't mistakes."""
     total, counting = 0, False
@@ -74,23 +86,28 @@ def setup(bot, *, post_to_sheet, split_messages, parse_date, timezone, role_id,
                 data["rows"], members, roles, staff_id, mod_id,
                 data.get("cells", []), data.get("strike_list")))
         except Exception as exc:  # the trial ping matters more than the count
-            print(f"Orbat reminder error: {exc!r}")
+            log.error("Orbat reminder error: %r", exc)
             return "📋 Remember to run `/orbatcheck`."
         if not total:
             return "📋 `/orbatcheck` found no mistakes."
         plural = "" if total == 1 else "s"
         return f"📋 Run `/orbatcheck`: it found **{total}** mistake{plural}."
 
-    async def ping(now, ended: dict, channel_id: int, role_id: int, day: str, data=None):
+    async def ping(now, ended: dict, channel_id: int, role_id: int, day: str, data=None,
+                   weekly: str | None = None):
         """One message for the new endings, if this place hasn't had one today."""
         today_key = f"{day} on {now.date().isoformat()}"
         new = {key: line for key, line in ended.items() if key not in pinged}
-        if not new or today_key in pinged:
+        if not (new or weekly) or today_key in pinged:
             return  # anything new waits for tomorrow
         channel = bot.get_channel(channel_id) or await bot.fetch_channel(channel_id)
-        lines = [f"<@&{role_id}> these trials have ended:", *new.values()]
-        if data:
-            lines.append(await orbat_reminder(channel.guild, data))
+        lines = [f"<@&{role_id}>"]
+        if weekly:
+            lines.append(weekly)
+        if new:
+            lines += ["These trials have ended:", *new.values()]
+            if data:
+                lines.append(await orbat_reminder(channel.guild, data))
         for message in split_messages(lines):
             await channel.send(message, allowed_mentions=discord.AllowedMentions(
                 everyone=False, users=False, roles=[discord.Object(role_id)]))
@@ -100,12 +117,13 @@ def setup(bot, *, post_to_sheet, split_messages, parse_date, timezone, role_id,
 
     async def check():
         now = datetime.now(timezone)
-        if now.hour < FIRST_HOUR:
-            return
         status, data = await post_to_sheet({"type": "roster"})
         if not (status == 200 and isinstance(data, dict) and data.get("ok")):
-            return  # try again next hour
-        rows = data.get("rows", [])
+            if now.minute < RUN_MINUTES[-1]:
+                return  # the next run retries
+            log.error("Couldn't read the sheet for the midnight pings (status %s)", status)
+            data = None  # last try: the weekly reminder doesn't need the sheet
+        rows = data.get("rows", []) if data else []
         for mods, channel, role, day in (
             (False, channel_id, role_id, "pinged"),
             (True, mod_channel_id, mod_role_id, "mods pinged"),
@@ -113,16 +131,17 @@ def setup(bot, *, post_to_sheet, split_messages, parse_date, timezone, role_id,
             wanted = [r for r in rows if (r["tab"] == "Moderators") == mods]
             try:
                 await ping(now, ended_trials(wanted, now.date(), parse_date),
-                           channel, role, day, None if mods else data)
+                           channel, role, day, None if mods else data,
+                           None if mods else WEEKLY.get(now.weekday()))
             except discord.HTTPException as exc:  # one place failing mustn't stop the other
-                print(f"Trial ping error in {channel}: {exc!r}")
+                log.error("Trial ping error in %s: %r", channel, exc)
 
-    @tasks.loop(hours=1)
+    @tasks.loop(time=[time(0, m, tzinfo=timezone) for m in RUN_MINUTES])
     async def trial_timer():
         try:
             await check()
         except Exception as exc:  # keep the timer running
-            print(f"Trial ping error: {exc!r}")
+            log.error("Trial ping error: %r", exc)
 
     async def start_timer():
         if not trial_timer.is_running():
