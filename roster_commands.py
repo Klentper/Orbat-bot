@@ -12,7 +12,8 @@ from discord import app_commands
 
 import command_log
 from confirm import Confirm, sure_embed
-from orbat_check import NORMAL_RANK_IDS, RANK_LEVELS, SECTION_ROLE_IDS, TRACKS, simple
+from orbat_check import (NORMAL_RANK_IDS, RANK_LEVELS, SECTION_ROLE_IDS, SPECIAL_IDS,
+                         SPECIAL_RANKS, TRACKS, simple)
 
 # Roles the bot took, per person and tab, so /revert can give them back.
 REMOVED_FILE = Path(__file__).with_name("removed_roles.json")
@@ -73,21 +74,33 @@ def move_roles(tab: str, old: str, new: str, roles: dict, held: set,
                staff_id: int, mod_id: int) -> tuple[list, list]:
     """(add, remove) role IDs for moving someone between two sections of a tab."""
     after = roles_to_give(tab, new, roles, staff_id, mod_id)
+    # Special titles are dropped by any move that doesn't pick them again.
+    special = ([r for r in SPECIAL_IDS.values() if r in held and r not in after]
+               if tab == "Servicers" else [])
     if not after:
-        return [], []  # manager and ownership roles are changed by hand
+        return [], special  # manager and ownership roles are changed by hand
     before = roles_to_give(tab, old, roles, staff_id, mod_id)
     add = [r for r in after if r not in held and r in roles]
     remove = [r for r in before
               if r in NORMAL_RANK_IDS and r not in after and r in held]
-    return add, remove
+    return add, remove + special
+
+
+def rank_level(name: str):
+    """Position in its track. Special titles sit just above Elite Servicer."""
+    if simple(name) in SPECIAL_IDS:
+        place = list(SPECIAL_IDS).index(simple(name)) + 1
+        return RANK_LEVELS[SECTION_ROLE_IDS["eliteservicer"]][1] + place / 10
+    found = RANK_LEVELS.get(SECTION_ROLE_IDS.get(simple(name)))
+    return found and found[1]
 
 
 def wrong_direction(promote: bool, old: str, new: str) -> bool:
     """True if /promote would go down or /demote would go up. Unknown ranks pass."""
-    levels = [RANK_LEVELS.get(SECTION_ROLE_IDS.get(simple(n))) for n in (old, new)]
+    levels = [rank_level(n) for n in (old, new)]
     if None in levels:
         return False
-    return levels[1][1] < levels[0][1] if promote else levels[1][1] > levels[0][1]
+    return levels[1] < levels[0] if promote else levels[1] > levels[0]
 
 
 def roles_to_remove(removed: set, remaining: set, staff_id: int, mod_id: int) -> set:
@@ -99,6 +112,8 @@ def roles_to_remove(removed: set, remaining: set, staff_id: int, mod_id: int) ->
     found = set()
     for tab in removed - remaining:
         found |= {SECTION_ROLE_IDS[name] for name in TRACKS[tab]} | extra.get(tab, set())
+        if tab == "Servicers":
+            found |= set(SPECIAL_IDS.values())
     if removed and not remaining:
         found |= GENERAL_ROLE_IDS | {staff_id}
     return found
@@ -110,6 +125,9 @@ def roles_to_give(tab: str, section: str, roles: dict, staff_id: int, mod_id: in
     roles maps role ID to name, to find a rank role that has no saved ID.
     """
     name = simple(section)
+    if tab == "Servicers" and name in SPECIAL_IDS:
+        return [SPECIAL_IDS[name], SECTION_ROLE_IDS["eliteservicer"],
+                staff_id, SERVICER_STAFF_ID]
     if "manager" in name or "headof" in name or "headmod" in name or "ownership" in name:
         return []  # management roles are given by hand
     rank = SECTION_ROLE_IDS.get(name)
@@ -153,6 +171,8 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_change_tab, parse_date,
         start_refresh()
         tab = getattr(interaction.namespace, "tab", None)
         names = cache["sections"].get(tab, [])
+        if tab == "Servicers":
+            names = list(names) + list(SPECIAL_RANKS)
         return [
             app_commands.Choice(name=n[:100], value=n[:100])
             for n in names if current.lower() in n.lower()
@@ -585,7 +605,11 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_change_tab, parse_date,
                 ERRORS["listed_twice" if rows else "not_listed"])
             return
         old = rows[0]["section"]
-        if old.strip().lower() == section.strip().lower():
+        if tab == "Servicers" and simple(old) == "eliteservicer":
+            held_ids = {r.id for r in member.roles}
+            old = next((n for n, r in reversed(SPECIAL_RANKS.items()) if r in held_ids), old)
+        # Elite rows are left to the sheet, which can see the title in Notes.
+        if simple(old) == simple(section) and simple(section) != "eliteservicer":
             await interaction.followup.send(ERRORS["same_section"])
             return
         if (any("ownership" in n.lower() for n in (old, section))
@@ -632,7 +656,8 @@ def setup(bot, *, post_to_sheet, has_allowed_role, can_change_tab, parse_date,
                 {"From": data["from"], "To": data["to"], "Status": status or "Active"},
                 added=add, removed=remove, tabs=[tab],
                 undo={"type": "move", "user_id": member.id, "tab": tab,
-                      "section": data["from"], "previous": data["previous"],
+                      "section": data.get("from_section", data["from"]),
+                      "previous": data["previous"],
                       "give": remove, "take": add},
                 needs="ownership" if has_allowed_role(member) else "")
 

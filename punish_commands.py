@@ -15,7 +15,7 @@ from discord.ext import tasks
 
 import command_log
 from confirm import Confirm, sure_embed
-from orbat_check import SECTION_ROLE_IDS, STRIKE_IDS, TRACKS
+from orbat_check import SECTION_ROLE_IDS, SPECIAL_RANKS, STRIKE_IDS, TRACKS
 from roster_commands import BLACKLIST_IDS, SERVICER_STAFF_ID, parse_user_id
 
 STATE_FILE = Path(__file__).with_name("punish_state.json")
@@ -40,7 +40,7 @@ def blacklist_strips(kind: str, staff_id: int, mod_id: int) -> set:
     """Only these listed roles are ever removed. Booster and special roles stay."""
     if kind == "Mod":
         return {SECTION_ROLE_IDS[name] for name in TRACKS["Moderators"]} | {mod_id}
-    return set(SECTION_ROLE_IDS.values()) | {
+    return set(SECTION_ROLE_IDS.values()) | set(SPECIAL_RANKS.values()) | {
         staff_id, mod_id, SERVICER_STAFF_ID, SUPPORT_STAFF_ID}
 
 

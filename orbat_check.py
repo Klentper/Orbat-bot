@@ -33,6 +33,19 @@ SECTION_ROLE_IDS = {
     for name in names
 }
 
+# Titles without their own section: they sit in Elite Servicer, named in Notes.
+# Listed from lowest to highest.
+SPECIAL_RANKS = {
+    "Onyx Helper": 1579509940681183332,
+    "Lead Vanguard": 1579510182445056040,
+    "Head Titan": 1579510610524114975,
+    "The Monarch": 1579511530003632168,
+    "The Warden": 1579511050846601236,
+    "Grand Emperor": 1579512048973389895,
+}
+SPECIAL_IDS = {simple_name: role_id for simple_name, role_id in (
+    (name.lower().replace(" ", ""), role_id) for name, role_id in SPECIAL_RANKS.items())}
+
 # General staff roles. Anyone with one of these (or Staff or Mod Team) needs a rank role.
 GENERAL_STAFF_IDS = {1565995330821038181, 1575520786561761462}  # Servicer Staff, Support Staff
 RANK_IDS = set(SECTION_ROLE_IDS.values())
